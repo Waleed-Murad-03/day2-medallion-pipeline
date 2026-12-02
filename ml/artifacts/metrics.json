@@ -1,0 +1,120 @@
+{
+  "split_dates": {
+    "train": {
+      "start": "2017-03-01",
+      "end": "2017-06-26",
+      "rows": 31860
+    },
+    "validation": {
+      "start": "2017-06-27",
+      "end": "2017-07-30",
+      "rows": 9180
+    },
+    "test": {
+      "start": "2017-07-31",
+      "end": "2017-08-15",
+      "rows": 4320
+    }
+  },
+  "features": [
+    "day_of_week",
+    "day_of_month",
+    "is_weekend",
+    "is_payday",
+    "store_nbr",
+    "family",
+    "city",
+    "state",
+    "store_type",
+    "cluster",
+    "onpromotion",
+    "is_holiday"
+  ],
+  "categorical_features": [
+    "store_nbr",
+    "family",
+    "city",
+    "state",
+    "store_type"
+  ],
+  "numeric_features": [
+    "day_of_week",
+    "day_of_month",
+    "is_weekend",
+    "is_payday",
+    "cluster",
+    "onpromotion",
+    "is_holiday"
+  ],
+  "best_params": {
+    "loss": "absolute_error",
+    "learning_rate": 0.1,
+    "max_leaf_nodes": 15,
+    "min_samples_leaf": 100,
+    "l2_regularization": 10
+  },
+  "best_iteration": 999,
+  "scores": {
+    "validation": {
+      "Model": {
+        "MAE": 316.05383230522114,
+        "RMSE": 572.5196661553521,
+        "R2": 0.9471894664632592,
+        "WAPE": 0.12367547330174795
+      },
+      "Seasonal naive": {
+        "MAE": 383.8743017755991,
+        "RMSE": 766.1996025759174,
+        "R2": 0.9054147140464848,
+        "WAPE": 0.15021439738350217
+      },
+      "Store x family median": {
+        "MAE": 574.0016092766884,
+        "RMSE": 1063.2696555685914,
+        "R2": 0.817851090291233,
+        "WAPE": 0.22461338369313838
+      },
+      "Global median": {
+        "MAE": 1654.7465125991284,
+        "RMSE": 2619.8508439667294,
+        "R2": -0.105841461655648,
+        "WAPE": 0.6475212043702634
+      }
+    },
+    "test": {
+      "Model": {
+        "MAE": 400.3823198542484,
+        "RMSE": 711.575928336151,
+        "R2": 0.9033289209217628,
+        "WAPE": 0.16090415876561381
+      },
+      "Seasonal naive": {
+        "MAE": 496.9189073541667,
+        "RMSE": 881.6921893478365,
+        "R2": 0.8515814934212207,
+        "WAPE": 0.19969992379198154
+      },
+      "Store x family median": {
+        "MAE": 488.07926774305554,
+        "RMSE": 822.6425727516015,
+        "R2": 0.8707958592209096,
+        "WAPE": 0.19614748227574572
+      },
+      "Global median": {
+        "MAE": 1600.5134854722223,
+        "RMSE": 2405.056487331342,
+        "R2": -0.10434465205520449,
+        "WAPE": 0.6432084115669169
+      }
+    }
+  },
+  "test_model_mae_by_family": {
+    "BEVERAGES": 659.3785868043087,
+    "CLEANING": 256.6973579517729,
+    "DAIRY": 153.49316308602482,
+    "GROCERY I": 644.9287016399129,
+    "PRODUCE": 287.41378978922234
+  },
+  "test_beats_seasonal_naive": true,
+  "test_seasonal_naive_mae_improvement_percent": 19.42703046135337
+}

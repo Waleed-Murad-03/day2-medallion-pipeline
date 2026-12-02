@@ -16,3 +16,6 @@ __azurite_db_*.json
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Data is never committed (PROJECT_CONTEXT.md section 9)
+data/

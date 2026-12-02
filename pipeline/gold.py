@@ -4,7 +4,9 @@ Every gold item has a record_type:
   daily_store_totals    one per date and store (PROJECT_CONTEXT.md section 7)
   model_family_metrics  one per model run, split (validation/test) and family
   model_summary         one per model run: overall scores, baselines, best settings
-Model items use store_nbr "model" as their partition key value.
+  validation_prediction one per validation row: actual vs predicted sales
+Model metric items use store_nbr "model" as their partition key value; validation
+predictions use their real store_nbr, so GET /gold/{store_nbr} returns them too.
 """
 
 import json
@@ -45,6 +47,17 @@ def make_model_gold(metrics, model_version):
                     **scores,
                 }
             )
+    for row in metrics.get("validation_predictions", []):
+        family_id = row["family"].replace("/", "-").replace(" ", "_")
+        items.append(
+            {
+                "id": f"{model_version}_val_{row['date']}_{row['store_nbr']}_{family_id}",
+                "record_type": "validation_prediction",
+                "model_version": model_version,
+                **row,
+                "error": round(row["predicted"] - row["actual"], 2),
+            }
+        )
     items.append(
         {
             "id": f"{model_version}_summary",

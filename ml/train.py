@@ -65,9 +65,10 @@ def validate_data(data: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("The silver dataset contains no rows.")
     if data.duplicated(["date", "store_nbr", "family"]).any():
         raise ValueError("Duplicate date/store_nbr/family keys were found.")
-    if data[TARGET_COLUMN].isna().any() or not np.isfinite(
-        data[TARGET_COLUMN].to_numpy(dtype=float)
-    ).all():
+    if (
+        data[TARGET_COLUMN].isna().any()
+        or not np.isfinite(data[TARGET_COLUMN].to_numpy(dtype=float)).all()
+    ):
         raise ValueError("Sales targets must be present and finite.")
     if (data[TARGET_COLUMN] < 0).any():
         raise ValueError("Sales targets must be non-negative.")
@@ -95,9 +96,9 @@ def create_pipeline(params: dict[str, Any], max_iter: int) -> Pipeline:
         remainder="drop",
         sparse_threshold=0.0,
     )
-    categorical_mask = [True] * len(CATEGORICAL_COLUMNS) + [
-        False
-    ] * len(NUMERIC_COLUMNS)
+    categorical_mask = [True] * len(CATEGORICAL_COLUMNS) + [False] * len(
+        NUMERIC_COLUMNS
+    )
     regressor = HistGradientBoostingRegressor(
         **params,
         max_iter=max_iter,
@@ -143,9 +144,9 @@ def search_parameters(
         }
         pipeline = create_pipeline(params, max_iter=1000)
         pipeline.fit(x_train, y_train)
-        transformed_validation = pipeline.named_steps[
-            "preprocessor"
-        ].transform(x_validation)
+        transformed_validation = pipeline.named_steps["preprocessor"].transform(
+            x_validation
+        )
 
         combo_best_mae = float("inf")
         combo_best_iteration = 0
@@ -190,9 +191,7 @@ def calculate_metrics(
         "MAE": float(mean_absolute_error(actual_values, predictions)),
         "RMSE": float(np.sqrt(mean_squared_error(actual_values, predictions))),
         "R2": float(r2_score(actual_values, predictions)),
-        "WAPE": float(
-            np.sum(np.abs(actual_values - predictions)) / total_sales
-        ),
+        "WAPE": float(np.sum(np.abs(actual_values - predictions)) / total_sales),
     }
 
 
@@ -203,9 +202,7 @@ def score_baselines(
     actual = target_df[TARGET_COLUMN]
     predictions = {
         "Seasonal naive": seasonal_naive_predictions(fit_df, target_df),
-        "Store x family median": store_family_median_predictions(
-            fit_df, target_df
-        ),
+        "Store x family median": store_family_median_predictions(fit_df, target_df),
         "Global median": global_median_predictions(fit_df, target_df),
     }
     return {
@@ -330,16 +327,12 @@ def train_and_report(data: pd.DataFrame) -> dict[str, Any]:
 
     print("Step 5: Fitting on train plus validation, then scoring test once.")
     fit_df = pd.concat([train_df, validation_df], ignore_index=True)
-    fit_features = pd.concat(
-        [train_features, validation_features], ignore_index=True
-    )
+    fit_features = pd.concat([train_features, validation_features], ignore_index=True)
     final_model = create_pipeline(best_params, max_iter=best_iteration)
     final_model.fit(fit_features, fit_df[TARGET_COLUMN])
     test_features = build_features(test_df)
     test_prediction = np.maximum(final_model.predict(test_features), 0.0)
-    test_scores = {
-        "Model": calculate_metrics(test_df[TARGET_COLUMN], test_prediction)
-    }
+    test_scores = {"Model": calculate_metrics(test_df[TARGET_COLUMN], test_prediction)}
     test_scores.update(score_baselines(fit_df, test_df))
 
     comparison = make_comparison(validation_scores, test_scores)
@@ -365,8 +358,7 @@ def train_and_report(data: pd.DataFrame) -> dict[str, Any]:
             {
                 "family": test_df["family"].to_numpy(),
                 "absolute_error": np.abs(
-                    test_df[TARGET_COLUMN].to_numpy(dtype=float)
-                    - test_prediction
+                    test_df[TARGET_COLUMN].to_numpy(dtype=float) - test_prediction
                 ),
             }
         )
@@ -417,13 +409,29 @@ def train_and_report(data: pd.DataFrame) -> dict[str, Any]:
         "test_beats_seasonal_naive": model_mae < seasonal_mae,
         "test_seasonal_naive_mae_improvement_percent": float(improvement),
     }
-    with (ARTIFACTS_DIR / "metrics.json").open(
-        "w", encoding="utf-8"
-    ) as metrics_file:
+    with (ARTIFACTS_DIR / "metrics.json").open("w", encoding="utf-8") as metrics_file:
         json.dump(metrics, metrics_file, indent=2)
         metrics_file.write("\n")
     comparison.to_csv(ARTIFACTS_DIR / "comparison.csv", index=False)
     print(f"  Saved model, metrics, and comparison to {ARTIFACTS_DIR}.")
+
+    # Validation predictions go to the Gold layer (not into metrics.json, to keep it small).
+    metrics["validation_predictions"] = [
+        {
+            "date": day.date().isoformat(),
+            "store_nbr": int(store),
+            "family": str(family),
+            "actual": float(actual),
+            "predicted": round(float(predicted), 2),
+        }
+        for day, store, family, actual, predicted in zip(
+            validation_df["date"],
+            validation_df["store_nbr"],
+            validation_df["family"],
+            validation_df[TARGET_COLUMN],
+            validation_prediction,
+        )
+    ]
     return metrics
 
 

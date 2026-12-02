@@ -1,0 +1,19 @@
+services:
+  azurite-blob:
+    image: mcr.microsoft.com/azure-storage/azurite
+    container_name: azurite-blob
+    command: azurite-blob --blobHost 0.0.0.0 --blobPort 10000
+    ports:
+      - "127.0.0.1:10000:10000"
+    volumes:
+      - azurite_data:/data
+
+  cosmos-emulator:
+    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview
+    container_name: cosmos-emulator
+    ports:
+      - "8081:8081"
+      - "1234:1234"
+
+volumes:
+  azurite_data:

@@ -1,0 +1,18 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Environment / secrets
+.env
+
+# Local Azurite (VS Code extension) storage files
+__blobstorage__/
+__queuestorage__/
+__azurite_db_*.json
+
+# Editor / OS
+.vscode/
+.DS_Store
+Thumbs.db

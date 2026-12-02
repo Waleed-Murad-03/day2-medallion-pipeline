@@ -27,6 +27,7 @@ from ml.features import (
     NUMERIC_COLUMNS,
     build_features,
 )
+from ml.load_silver import read_silver_from_cosmos
 from ml.split import chronological_split
 
 DEFAULT_INPUT = Path("ml/data/silver.csv")
@@ -35,11 +36,14 @@ TARGET_COLUMN = "sales"
 
 
 def load_data(input_path: Path) -> pd.DataFrame:
-    """Load and validate the supplied silver dataset."""
+    """Load the silver dataset from a CSV file, then validate it."""
     if not input_path.is_file():
         raise FileNotFoundError(f"Input CSV was not found: {input_path}")
+    return validate_data(pd.read_csv(input_path, parse_dates=["date"]))
 
-    data = pd.read_csv(input_path, parse_dates=["date"])
+
+def validate_data(data: pd.DataFrame) -> pd.DataFrame:
+    """Check the silver table before training, wherever it came from."""
     required_columns = {
         "id",
         "date",
@@ -244,6 +248,12 @@ def main() -> None:
     """Run chronological tuning, evaluation, and artifact writing."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--source",
+        choices=("cosmos", "csv"),
+        default="cosmos",
+        help="Where to read Silver from (default: cosmos).",
+    )
+    parser.add_argument(
         "--input",
         type=Path,
         default=DEFAULT_INPUT,
@@ -251,9 +261,43 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    print("Step 1: Loading and validating silver data.")
-    data = load_data(args.input)
+    print(f"Step 1: Loading and validating silver data from {args.source}.")
+    if args.source == "cosmos":
+        data = validate_data(read_silver_from_cosmos())
+    else:
+        data = load_data(args.input)
+    train_and_report(data)
 
+
+def family_metrics(
+    target_df: pd.DataFrame, prediction: np.ndarray
+) -> dict[str, dict[str, float]]:
+    """Return MAE, RMSE, R2, WAPE and accuracy (1 - WAPE) for each family."""
+    scores = {}
+    table = pd.DataFrame(
+        {
+            "family": target_df["family"].to_numpy(),
+            "actual": target_df[TARGET_COLUMN].to_numpy(dtype=float),
+            "predicted": prediction,
+        }
+    )
+    for family, rows in table.groupby("family"):
+        actual, predicted = rows["actual"].to_numpy(), rows["predicted"].to_numpy()
+        total = float(actual.sum())
+        wape = float(np.abs(actual - predicted).sum() / total) if total else None
+        scores[str(family)] = {
+            "rows": int(len(rows)),
+            "MAE": float(mean_absolute_error(actual, predicted)),
+            "RMSE": float(np.sqrt(mean_squared_error(actual, predicted))),
+            "R2": float(r2_score(actual, predicted)) if len(rows) > 1 else None,
+            "WAPE": wape,
+            "accuracy": None if wape is None else 1.0 - wape,
+        }
+    return scores
+
+
+def train_and_report(data: pd.DataFrame) -> dict[str, Any]:
+    """Split, tune, evaluate, save artifacts under ml/artifacts/ and return the metrics."""
     print("Step 2: Creating chronological train, validation, and test splits.")
     train_df, validation_df, test_df = chronological_split(data)
     train_features = build_features(train_df)
@@ -365,6 +409,8 @@ def main() -> None:
             "validation": validation_scores,
             "test": test_scores,
         },
+        "validation_by_family": family_metrics(validation_df, validation_prediction),
+        "test_by_family": family_metrics(test_df, test_prediction),
         "test_model_mae_by_family": {
             family: float(mae) for family, mae in family_mae.items()
         },
@@ -378,6 +424,7 @@ def main() -> None:
         metrics_file.write("\n")
     comparison.to_csv(ARTIFACTS_DIR / "comparison.csv", index=False)
     print(f"  Saved model, metrics, and comparison to {ARTIFACTS_DIR}.")
+    return metrics
 
 
 if __name__ == "__main__":

@@ -1,4 +1,9 @@
-"""Run the pipeline: Blob lakehouse/raw/ -> bronze -> silver + quarantine -> gold in Cosmos DB.
+"""Run the pipeline one layer at a time, each layer read back from Cosmos DB:
+
+  1. Blob lakehouse/raw/          -> bronze            (saved to Cosmos)
+  2. Cosmos bronze                -> silver+quarantine (saved to Cosmos)
+  3. Cosmos silver -> train model -> gold: daily store totals + per-family
+                                     validation/test accuracy (saved to Cosmos)
 
 Upload the files in bronze.SOURCE_FILES from data/sample/ with POST /upload first.
 Run from the repo root: python -m pipeline.run_pipeline
@@ -6,36 +11,44 @@ Run from the repo root: python -m pipeline.run_pipeline
 
 from datetime import datetime, timezone
 
+import pandas as pd
+
+from ml.train import train_and_report, validate_data
 from pipeline.bronze import make_bronze, read_source_files
-from pipeline.cosmos_client import get_database, save_items
-from pipeline.gold import make_gold
-from pipeline.silver import make_silver
+from pipeline.cosmos_client import get_database, read_items, save_items
+from pipeline.gold import make_gold, make_model_gold
+from pipeline.silver import SILVER_COLUMNS, make_silver
 
 
 def main():
-    """Build every layer, then save them all to Cosmos DB."""
+    """Build each layer from the previous layer as stored in Cosmos DB."""
     started = datetime.now(timezone.utc)
     batch_id = started.strftime("%Y%m%dT%H%M%SZ")
+    database = get_database()
 
+    print("Step 1: Blob Storage -> bronze")
     sources = read_source_files()
     total_rows = sum(len(rows) for rows in sources.values())
-    print(f"Step 1: downloaded {total_rows:,} rows from {len(sources)} files in Blob Storage")
+    print(f"   downloaded {total_rows:,} rows from {len(sources)} files")
+    save_items(database, "bronze", make_bronze(sources, batch_id, started.isoformat()))
 
-    bronze = make_bronze(sources, batch_id, started.isoformat())
+    print("Step 2: Cosmos bronze -> silver + quarantine")
+    bronze = [item for item in read_items(database, "bronze") if item["batch_id"] == batch_id]
     silver, quarantine = make_silver(bronze)
-    gold = make_gold(silver)
-    print(
-        f"Step 2-4: bronze={len(bronze):,}, silver={len(silver):,}, "
-        f"quarantine={len(quarantine):,}, gold={len(gold):,}"
-    )
+    save_items(database, "silver", silver)
+    save_items(database, "quarantine", quarantine)
 
-    print("Step 5: saving to Cosmos DB (this can take a few minutes)...")
-    database = get_database()
-    layers = {"bronze": bronze, "silver": silver, "quarantine": quarantine, "gold": gold}
-    for name, items in layers.items():
-        save_items(database, name, items)
+    print("Step 3: Cosmos silver -> model training -> gold")
+    silver_ids = {item["id"] for item in silver}
+    silver = [item for item in read_items(database, "silver") if item["id"] in silver_ids]
+    data = pd.DataFrame(silver)[SILVER_COLUMNS]
+    data["date"] = pd.to_datetime(data["date"], errors="raise")
+    data = data.sort_values(["date", "store_nbr", "family"], ignore_index=True)
+    metrics = train_and_report(validate_data(data))
+    gold = make_gold(silver) + make_model_gold(metrics, batch_id)
+    save_items(database, "gold", gold)
 
-    print(f"Done! Batch {batch_id} is in Cosmos DB.")
+    print(f"Done! Batch {batch_id}: bronze -> silver -> gold, model version {batch_id}.")
 
 
 if __name__ == "__main__":

@@ -44,3 +44,14 @@ def save_items(database, name, items):
     with ThreadPoolExecutor(max_workers=16) as pool:
         list(pool.map(container.upsert_item, items))
     print(f"   saved {len(items):,} items into '{name}'")
+
+
+def read_items(database, name):
+    """Return every item of a container, without the fields Cosmos adds (_rid, _etag...)."""
+    container = get_container(database, name)
+    items = [
+        {key: value for key, value in item.items() if not key.startswith("_")}
+        for item in container.read_all_items(max_item_count=1000)
+    ]
+    print(f"   read {len(items):,} items from '{name}'")
+    return items

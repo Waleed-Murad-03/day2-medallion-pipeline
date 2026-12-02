@@ -31,17 +31,33 @@ Everything runs **locally and for free** using Microsoft's official emulators (*
 
 ```mermaid
 flowchart LR
-    U[👤 Client<br/>Swagger /docs] -->|POST /upload<br/>CSV| A[⚡ FastAPI<br/>main.py :8000]
-    A -->|upload_blob| L[(🗄️ Blob Storage<br/>Azurite :10000<br/>lakehouse/raw/)]
-    L -->|download| I[🐍 ingestion.py]
-    I --> B[(🥉 bronze)]
-    I --> S[(🥈 silver)]
-    I --> G[(🥇 gold)]
-    subgraph COSMOS["Cosmos DB Emulator :8081 · database day2_lab"]
-        B
-        S
-        G
+    U[👤 User] -->|POST /upload<br/>CSV files| A[⚡ FastAPI]
+    A -->|upload| L[(🗄️ Blob Storage<br/>lakehouse/raw/*.csv)]
+
+    L -->|Bronze pipeline<br/>join all CSVs into one table<br/>drop unneeded rows and columns| B
+    B -->|Silver pipeline<br/>remove NaN, fix mistakes,<br/>cast types| S
+    S -->|train| M[🤖 ML model]
+    M -->|forecasts| G
+    S -->|aggregate metrics| G
+
+    subgraph LAYERS["Medallion layers · Cosmos DB"]
+        B[(🥉 Bronze<br/>one table, still dirty)]
+        S[(🥈 Silver<br/>clean data)]
+        G[(🥇 Gold<br/>forecasts + metrics)]
     end
+
+    subgraph API["⚡ FastAPI serving endpoints"]
+        EB[GET /bronze]
+        ES[GET /silver]
+        EG[GET /gold]
+    end
+
+    B --> EB
+    S --> ES
+    G --> EG
+    EB --> E[👥 Employees]
+    ES --> E
+    EG --> E
 ```
 
 ---

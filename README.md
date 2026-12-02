@@ -1,48 +1,206 @@
-# 🏅 Demand Forecasting Data Pipeline: Medallion Architecture on Azure (Local)
+# 🏅 Favorita Demand Forecast: Medallion Pipeline on Azure + FastAPI
 
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker-Emulators-2496ED?logo=docker&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-RBAC%20API-009688?logo=fastapi&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Azure%20emulators-2496ED?logo=docker&logoColor=white)
 ![Azure Blob](https://img.shields.io/badge/Azure-Blob%20Storage-0078D4?logo=microsoftazure&logoColor=white)
 ![Cosmos DB](https://img.shields.io/badge/Azure-Cosmos%20DB-0078D4?logo=microsoftazure&logoColor=white)
+![scikit-learn](https://img.shields.io/badge/scikit--learn-model-F7931E?logo=scikitlearn&logoColor=white)
 
-An end-to-end **data ingestion pipeline** that takes a raw CSV, lands it in an **Azure Blob Storage data lake**, and refines it into **Bronze → Silver → Gold** layers in **Azure Cosmos DB**.
+**Goal:** predict how many units of each product family a store will sell on a given day, so an inventory manager knows how much stock to order.
 
-Everything runs **locally and for free** using Microsoft's official emulators (**Azurite** and the **Cosmos DB Emulator**) in Docker. The same code works against real Azure by changing only the environment variables.
+We built a complete pipeline: a raw CSV goes into **Azure Blob Storage**, then through a **Bronze → Silver → Gold** medallion architecture in **Azure Cosmos DB**, a **machine learning model** is trained on the clean Silver data, and a **FastAPI** backend with **role-based access control (RBAC)** serves Silver data, Gold results and real-time predictions.
 
----
+Everything runs **locally and for free** with Microsoft's official Azure emulators (**Azurite** for Blob Storage, the **Cosmos DB Emulator**) in Docker. The same code works against real Azure by changing only the environment variables.
 
-## ✨ What it does
-
-1. **Upload**: a FastAPI endpoint (`POST /upload`) receives a CSV file.
-2. **Land**: the file is stored in the data lake at `lakehouse/raw/<file>.csv` (Azure Blob Storage).
-3. **Ingest**: `ingestion.py` pulls the file from the lake and builds three layers.
-4. **Refine**: the layers are written to Cosmos DB (database `day2_lab`):
-
-| Layer         | Container | Items  | What it holds                                                                                           |
-| ------------- | --------- | ------ | ------------------------------------------------------------------------------------------------------- |
-| 🥉 **Bronze** | `bronze`  | 35,000 | Raw rows exactly as they arrived (plus a unique `id`)                                                   |
-| 🥈 **Silver** | `silver`  | 35,000 | Cleaned rows: proper numbers and booleans, missing campaigns filled, snake_case names, a `month` column |
-| 🥇 **Gold**   | `gold`    | 180    | Business summary: total and average demand, price and discount **per product per month**                |
+**Team:** Waleed Murad (lead, integration, API + RBAC) · Lorenzo Trombetta (data pipeline) · Diya Madhusudan (EDA) · Sreedevi (machine learning)
 
 ---
 
-## 🏗️ Architecture
+## 🗺️ The whole flow
 
 ```mermaid
-flowchart LR
-    U[👤 Client<br/>Swagger /docs] -->|POST /upload<br/>CSV| A[⚡ FastAPI<br/>main.py :8000]
-    A -->|upload_blob| L[(🗄️ Blob Storage<br/>Azurite :10000<br/>lakehouse/raw/)]
-    L -->|download| I[🐍 ingestion.py]
-    I --> B[(🥉 bronze)]
-    I --> S[(🥈 silver)]
-    I --> G[(🥇 gold)]
-    subgraph COSMOS["Cosmos DB Emulator :8081 · database day2_lab"]
-        B
-        S
-        G
-    end
+flowchart TD
+    A["📄 Kaggle CSVs (Favorita)"] --> B["✂️ make_sample.py: last 300k rows"]
+    B -->|"POST /upload"| C[("🗄️ Blob Storage: lakehouse/raw/")]
+    C -->|"read files"| D[("🥉 Bronze: Cosmos")]
+    D -->|"read Bronze back + clean"| E[("🥈 Silver: Cosmos")]
+    D -.->|"bad rows"| Q[("🚫 Quarantine: Cosmos")]
+    E -->|"read Silver back + train"| M["🤖 ML model"]
+    M --> G[("🥇 Gold: Cosmos")]
+    E --> G
+    G --> API["⚡ FastAPI with RBAC"]
+    E --> API
+    M -->|"model.joblib"| API
 ```
+
+**Each layer reads the layer before it back from Cosmos DB.** Nothing is passed along in memory, so every layer is a real checkpoint that can be inspected or re-run.
+
+---
+
+## ✅ How each requirement is met
+
+| Assignment requirement     | Where it happens                                       | What we did                                                                                                                                                                                                                                                    |
+| -------------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. Raw → Blob → Bronze** | `app/main.py` (`/upload`), `pipeline/bronze.py`        | The CSVs are uploaded through the API into Blob container `lakehouse/raw/`. The ingestion step reads them **from Blob** and writes the raw records into the Cosmos `bronze` container, with metadata (`batch_id`, `ingested_at`, `source_file`, `row_number`). |
+| **2. Bronze → Silver**     | `pipeline/silver.py`                                   | Pulls Bronze **from Cosmos**, validates every row (bad rows go to `quarantine` with a reason), converts types, fills missing values, joins stores, holidays and transactions, builds an `is_holiday` flag, and pushes the result into `silver`.                |
+| **3. Silver → ML → Gold**  | `ml/load_silver.py`, `ml/train.py`, `pipeline/gold.py` | Pulls Silver **from Cosmos**, engineers features, encodes categories, trains and evaluates the model, then pushes into `gold`: the **evaluation metrics** (overall and per family) **and every validation prediction** (actual vs predicted).                  |
+| **4. FastAPI**             | `app/main.py`                                          | Endpoints to upload data, query Silver, query Gold and model results, and get **real-time predictions**, all protected by JWT login + RBAC.                                                                                                                    |
+
+---
+
+## 🔍 Step 0: Exploratory Data Analysis (EDA)
+
+We started with EDA (`notebooks/eda.ipynb`) to decide **what data to keep** before building the pipeline:
+
+- **Sample size:** the full `train.csv` has 3 million rows, so we use the **last 168 full days** (1 Mar → 15 Aug 2017) = **299,376 rows**.
+- **Top 5 product families:** GROCERY I, BEVERAGES, PRODUCE, CLEANING and DAIRY make up about **81% of all sales**, so we focus on them (45,360 rows).
+- **Oil price dropped:** low correlation with sales.
+- **No leakage:** `transactions` and same-day sales are **not** used as model features, because they are unknown on the day you want to predict.
+- **Feature selection:** each candidate feature was checked for redundancy and for how much it helps the model, overall and per product family.
+
+---
+
+## 🥉🥈🥇 The three layers
+
+| Layer             | Cosmos container | Items  | What it holds                                                                                                                      |
+| ----------------- | ---------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 🥉 **Bronze**     | `bronze`         | 54,462 | The rows we kept (top-5 families + stores, transactions, holidays), **values exactly as received** (text), plus ingestion metadata |
+| 🚫 **Quarantine** | `quarantine`     | 0      | Rows that failed validation, with an error code. The data was clean, so it is empty, but the check exists and runs every time      |
+| 🥈 **Silver**     | `silver`         | 45,360 | One row per **date + store + family**: real numbers and booleans, store info, `is_holiday`, transactions                           |
+| 🥇 **Gold**       | `gold`           | 18,263 | `daily_store_totals` (9,072) + `model_family_metrics` and `model_summary` (11) + **`validation_prediction`** (9,180)               |
+
+### What "cleaning" means in Silver
+
+- Text becomes real types: `"65"` → `65`, `"False"` → `False`, dates become real dates
+- Validation: required columns, no missing or negative sales, valid dates, known stores, no duplicates
+- Missing transactions are kept as empty (null), never guessed
+- Holidays: national ones count for every store, regional ones only for that state, local ones only for that city; transferred holidays are ignored
+- Joins: each sales row gets its store's city, state, type and cluster
+
+### Database: `favorita` (Cosmos DB)
+
+| Container          | Partition key                                    |
+| ------------------ | ------------------------------------------------ |
+| bronze, quarantine | `/source_file`                                   |
+| silver, gold       | `/store_nbr` (model summary items use `"model"`) |
+
+---
+
+## 🤖 The model
+
+- **Target:** `sales` (regression)
+- **Features:** day of week, day of month, weekend, payday (15th and month end), store number, family, city, state, store type, cluster, number of items on promotion, holiday flag
+- **Feature engineering + encoding:** calendar features are built in `ml/features.py`; categories are encoded with `OrdinalEncoder` inside one scikit-learn `Pipeline`, so training and the API use exactly the same steps
+- **Model:** `HistGradientBoostingRegressor`, tuned over 108 settings on the validation set
+- **Split by time, never random** (the future must never leak into training):
+
+| Set        | Dates                | Rows   |
+| ---------- | -------------------- | ------ |
+| Train      | 1 Mar → 26 Jun 2017  | 31,860 |
+| Validation | 27 Jun → 30 Jul 2017 | 9,180  |
+| Test       | 31 Jul → 15 Aug 2017 | 4,320  |
+
+### Results
+
+| Model                                   | Validation MAE | Test MAE  | Test R²   |
+| --------------------------------------- | -------------- | --------- | --------- |
+| **Our model**                           | **316.1**      | **400.4** | **0.903** |
+| Seasonal naive (same weekday last week) | 383.9          | 496.9     | 0.852     |
+| Store × family median                   | 574.0          | 488.1     | 0.871     |
+| Global median                           | 1,654.7        | 1,600.5   | −0.104    |
+
+✅ The model **beats the best simple baseline by 19.4%** on test MAE.
+Test accuracy (1 − WAPE) by family: PRODUCE 87%, GROCERY I 86%, DAIRY 82%, BEVERAGES 81%, CLEANING 79% (**84% overall**).
+
+Saved to `ml/artifacts/`: `model.joblib`, `metrics.json`, `comparison.csv`.
+
+---
+
+## 🔐 API + RBAC
+
+Log in with `POST /token` to get a JWT that carries your **role**, then send it as `Authorization: Bearer <token>` (in `/docs`, use the **Authorize** button).
+
+**Demo users**
+
+| Username   | Password      | Role                   |
+| ---------- | ------------- | ---------------------- |
+| `admin`    | `admin123`    | admin                  |
+| `engineer` | `engineer123` | data_engineer          |
+| `analyst`  | `analyst123`  | analyst                |
+| `viewer`   | `viewer123`   | viewer (store manager) |
+
+**Who can open which door**
+
+| Endpoint                  | What it does                                           | admin  | engineer | analyst | viewer |
+| ------------------------- | ------------------------------------------------------ | :----: | :------: | :-----: | :----: |
+| `GET /health`             | API is alive                                           | public |  public  | public  | public |
+| `POST /token`             | Log in                                                 | public |  public  | public  | public |
+| `GET /me`                 | Who am I                                               |   ✅   |    ✅    |   ✅    |   ✅   |
+| `POST /upload`            | Upload a CSV to Blob                                   |   ✅   |    ✅    |   ❌    |   ❌   |
+| `GET /silver/{store_nbr}` | Clean Silver rows for a store                          |   ✅   |    ✅    |   ✅    |   ❌   |
+| `GET /gold/{store_nbr}`   | Gold daily totals + validation predictions for a store |   ✅   |    ❌    |   ✅    |   ❌   |
+| `GET /gold/model`         | Model metrics per family + summary                     |   ✅   |    ❌    |   ✅    |   ❌   |
+| `POST /predict`           | Real-time prediction                                   |   ✅   |    ❌    |   ❌    |   ✅   |
+
+**Status codes:** `200` OK · `401` missing, wrong or expired token · `403` valid token but role not allowed · `422` invalid request body
+
+**Example `/predict` body:**
+
+```json
+{
+  "store_nbr": 12,
+  "family": "BEVERAGES",
+  "date": "2017-08-10",
+  "onpromotion": 5
+}
+```
+
+→ `{"prediction": 1242.79, ...}`
+
+---
+
+## 🚀 How to run it
+
+**Needs:** Python 3.12, Docker Desktop, and the Kaggle "Store Sales – Time Series Forecasting" files.
+
+```powershell
+# 1. Python environment
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+# 2. Start the Azure emulators (Azurite + Cosmos DB), then wait about 1 minute
+docker compose up -d
+
+# 3. Put the Kaggle CSVs in data\raw\ and make the 300k sample (data\sample\)
+python pipeline/make_sample.py
+
+# 4. Start the API
+fastapi dev app/main.py
+```
+
+5. Open **http://127.0.0.1:8000/docs** → log in as `engineer` → **Authorize** → `POST /upload` these 4 files from `data\sample\`: `train_300k.csv`, `stores.csv`, `transactions.csv`, `holidays_events.csv`.
+
+```powershell
+# 6. In a second terminal: run the whole pipeline (Blob → Bronze → Silver → model → Gold)
+.\.venv\Scripts\Activate.ps1
+python -m pipeline.run_pipeline
+```
+
+Training tries 108 settings, so this takes about 10–30 minutes. Expected end:
+
+```
+saved 54,462 items into 'bronze'
+saved 45,360 items into 'silver'
+saved 0 items into 'quarantine'
+saved 18,263 items into 'gold'
+Done!
+```
+
+7. Browse the layers at **http://localhost:1234** (database `favorita`), and try the API in `/docs`.
+
+> `data/` is in `.gitignore`: the Kaggle files are too big for GitHub. The emulator keys in the code and `.env.example` are Microsoft's public development keys; never commit real Azure keys.
 
 ---
 
@@ -50,179 +208,46 @@ flowchart LR
 
 ```
 .
-├── main.py               # FastAPI app: /token, /protected (JWT auth), /upload (CSV -> Blob)
-├── ingestion.py          # Pipeline: Blob -> Bronze -> Silver -> Gold -> Cosmos DB
-├── azurite_crud.py       # Smoke test: CRUD on Blob Storage
-├── cosmos_crud.py        # Smoke test: CRUD on Cosmos DB
-├── docker-compose.yml    # Starts both emulators with one command
-├── requirements.txt      # Python dependencies
-├── .env.example          # Environment variables the app reads
-├── data/
-│   └── demand_forecasting_data.csv   # Sample dataset (35,000 rows, 5 products, 2023-2025)
-└── README.md
+├── app/
+│   └── main.py              # FastAPI: login, RBAC, /upload, /silver, /gold, /predict
+├── pipeline/
+│   ├── make_sample.py       # Kaggle files → 300k sample in data/sample/
+│   ├── bronze.py            # Blob → Bronze
+│   ├── silver.py            # Bronze → Silver + Quarantine (cleaning, validation, joins)
+│   ├── gold.py              # Silver + model results → Gold
+│   ├── cosmos_client.py     # Cosmos helpers: save and read containers
+│   └── run_pipeline.py      # Runs every layer in order, each reading the one before
+├── ml/
+│   ├── load_silver.py       # Reads Silver from Cosmos
+│   ├── features.py          # Feature engineering (shared by training and the API)
+│   ├── split.py             # Chronological train / validation / test split
+│   ├── baselines.py         # Simple baselines the model must beat
+│   ├── train.py             # Tuning, evaluation, artifacts
+│   └── artifacts/           # model.joblib, metrics.json, comparison.csv
+├── notebooks/eda.ipynb      # Exploratory data analysis
+├── scripts/                 # Blob and Cosmos smoke tests
+├── docker-compose.yml       # Azurite + Cosmos DB emulators
+├── requirements.txt
+├── .env.example
+└── PROJECT_CONTEXT.md       # Team rules and contracts
 ```
 
 ---
 
-## 🚀 Getting started
+## 💡 Key design decision
 
-### 1. Prerequisites
+**Each layer reads the previous layer back from Cosmos DB instead of passing data in memory.** It is slower, but it makes every layer a real checkpoint: if Silver fails, it can be rebuilt from the saved Bronze without downloading anything again, and anyone can open Cosmos and see exactly what each layer produced.
 
-- Python 3.12+
-- Docker Desktop (running)
+## 🔭 What we would improve with more time
 
-### 2. Start the Azure emulators
+- Forecast **all 33 product families** and a longer history (yearly seasonality, Christmas)
+- Add **sales lag features** (for example last month's sales) shifted far enough to avoid leakage
+- Add API endpoints that **trigger** the pipeline and training, and store real users and hashed passwords instead of demo users
+- Add **automated tests + GitHub Actions CI** and a **Dockerfile** for the API
+- Deploy to **real Azure** by switching the environment variables
 
-**Option A: Docker Compose (one command)**
+## ⚠️ Known limitations
 
-```bash
-docker compose up -d
-```
-
-**Option B: individual containers**
-
-```bash
-docker run -d --name azurite-blob -p 127.0.0.1:10000:10000 -v azurite_data:/data mcr.microsoft.com/azure-storage/azurite azurite-blob --blobHost 0.0.0.0 --blobPort 10000
-
-docker run -d --name cosmos-emulator -p 8081:8081 -p 1234:1234 mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview
-```
-
-Wait about a minute for Cosmos DB to start. Its data explorer is at **http://localhost:1234**.
-
-### 3. Set up Python
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1        # Windows PowerShell
-# source .venv/bin/activate         # macOS / Linux
-pip install -r requirements.txt
-```
-
-### 4. Configure environment variables
-
-All settings are read from environment variables (see `.env.example`). Every script also has **emulator defaults built in**, so this step is optional when running locally.
-
-```powershell
-$env:AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=<emulator key>;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;"
-$env:COSMOS_ENDPOINT="http://localhost:8081"
-$env:COSMOS_KEY="<emulator key>"
-$env:COSMOS_DATABASE="day2_lab"
-```
-
-> The emulator keys are Microsoft's public, well-known development keys. They only work against the local emulators. Never commit real Azure keys.
-
-### 5. (Optional) Verify the connections
-
-```bash
-python azurite_crud.py   # Written / Updated / Deleted: True
-python cosmos_crud.py    # quantity 10 -> 20 -> Deleted
-```
-
-### 6. Run the API and upload the CSV
-
-```bash
-fastapi dev main.py
-```
-
-Open **http://127.0.0.1:8000/docs**, go to **POST /upload**, choose `data/demand_forecasting_data.csv` and click **Execute**.
-
-### 7. Run the ingestion pipeline
-
-```bash
-python ingestion.py
-```
-
-Expected output:
-
-```
-Step 1: downloaded 35000 rows from lakehouse/raw/demand_forecasting_data.csv
-Step 2-4: bronze=35000, silver=35000, gold=180
-Step 5: saving to Cosmos DB (this can take a few minutes)...
-   saved 35000 items into 'bronze'
-   saved 35000 items into 'silver'
-   saved 180 items into 'gold'
-Done! Bronze, silver and gold are in Cosmos DB.
-```
-
-Open **http://localhost:1234** to browse `day2_lab` → `bronze`, `silver`, `gold`.
-
----
-
-## 🔌 API endpoints
-
-| Method | Endpoint     | Auth       | Description                                        | Success                | Errors                              |
-| ------ | ------------ | ---------- | -------------------------------------------------- | ---------------------- | ----------------------------------- |
-| `POST` | `/token`     | none       | Log in with username/password, receive a JWT       | `200` + `access_token` | `401` wrong credentials             |
-| `GET`  | `/protected` | Bearer JWT | Example protected route                            | `200` `Hello, admin`   | `401` missing/invalid/expired token |
-| `POST` | `/upload`    | none       | Upload a CSV into `lakehouse/raw/` in Blob Storage | `200` + blob path      | `400` not a `.csv` file             |
-
-### Tested scenarios
-
-- ✅ `/token` with correct credentials → `200`; wrong password → `401`
-- ✅ `/protected` with a valid token (Swagger **Authorize**) → `200`
-- ✅ `/upload` with the CSV → `200`; with a non-CSV file → `400`
-
----
-
-## 🧹 Transformations in detail
-
-**Bronze**: no changes, only `id = "row-<n>"` added (Cosmos requires a unique id). Partition key: `/Product_ID`.
-
-**Silver**: partition key `/product_id`
-| Issue in raw data | Fix |
-|---|---|
-| All values arrive as text | Cast to `int` / `float` |
-| `Public_Holiday` is the text `"True"`/`"False"` | Real boolean |
-| ~7,000 empty `Marketing_Campaign` values | Filled with `"None"` |
-| Long noisy decimals | Rounded (2 decimals) |
-| Mixed column naming | snake_case (`product_id`, `season`, ...) |
-| No time grouping column | Added `month` (`YYYY-MM`) |
-
-**Gold**: grouped by `(product_id, month)`: `records`, `total_demand`, `average_demand`, `average_price`, `average_discount`. id = `"<product>-<month>"`, e.g. `P001-2023-01`.
-
-Writes use **upsert**, so the pipeline is **idempotent**: you can run it again without duplicates or errors.
-
----
-
-## 📊 Dataset
-
-`demand_forecasting_data.csv`: 35,000 daily records for 5 products (P001 to P005), Jan 2023 to Dec 2025.
-
-| Column                                    | Description                              |
-| ----------------------------------------- | ---------------------------------------- |
-| `Date`                                    | Day of the record                        |
-| `Product_ID`                              | Product identifier                       |
-| `Base_Sales`                              | Baseline sales level                     |
-| `Marketing_Campaign`                      | Social Media, Radio, TV, Email (or none) |
-| `Marketing_Effect`                        | Campaign multiplier                      |
-| `Seasonal_Trend` / `Seasonal_Effect`      | Season and its multiplier                |
-| `Price` / `Discount` / `Competitor_Price` | Pricing information                      |
-| `Stock_Availability`                      | Units in stock                           |
-| `Public_Holiday`                          | Whether the day was a holiday            |
-| `Demand`                                  | **Target**: the demand to forecast       |
-
----
-
-## 🛠️ Tech stack
-
-| Tool                                  | Role                                          |
-| ------------------------------------- | --------------------------------------------- |
-| **FastAPI**                           | REST API, file upload, JWT auth, Swagger docs |
-| **Azure Blob Storage** (Azurite)      | Data lake for raw files                       |
-| **Azure Cosmos DB** (Emulator)        | NoSQL store for the medallion layers          |
-| **Docker**                            | Runs both emulators locally                   |
-| **azure-storage-blob / azure-cosmos** | Official Azure Python SDKs                    |
-
----
-
-## 🔭 Possible next steps
-
-- Protect `/upload` with the JWT bearer token
-- Expose ingestion as an endpoint (`POST /ingest`)
-- Store silver and gold as **Parquet** files in the lake as well
-- Train a demand forecasting model on the silver layer
-- Deploy to real Azure by switching the environment variables
-
----
-
-_Built as part of the AI/ML Advanced Technical Training, DevOps Day 2._
+- Only 5 product families and 168 days, so no yearly seasonality
+- Holiday and payday effects have few dates to learn from in this window
+- The demo users and secret key are hard-coded for the class demo

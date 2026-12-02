@@ -3,11 +3,21 @@
 Each source file is validated on its own first, so every bad row can be traced
 to its file and row number. Bad rows go to quarantine with the reason. The valid
 train rows are then joined with stores, holidays, oil and transactions.
+
+To save Silver as a CSV from the local sample, without Blob or Cosmos:
+    python -m pipeline.silver   -> data/sample/silver.csv
 """
 
+import csv
 import json
+from datetime import datetime, timezone
+from pathlib import Path
 
 import pandas as pd
+
+from pipeline.bronze import SOURCE_FILES, make_bronze
+
+SAMPLE = Path(__file__).resolve().parent.parent / "data" / "sample"
 
 TRAIN_FILE = "train_100k.csv"
 
@@ -234,3 +244,20 @@ def make_silver(bronze_items):
 
     silver = join_tables(train, stores, holidays, oil, transactions)
     return to_items(silver), quarantine
+
+
+def main():
+    """Build Silver from the local sample files and save it as data/sample/silver.csv."""
+    sources = {}
+    for name in SOURCE_FILES:
+        with open(SAMPLE / name, encoding="utf-8-sig", newline="") as file:
+            sources[name] = list(csv.DictReader(file))
+
+    ingested_at = datetime.now(timezone.utc).isoformat()
+    silver, quarantine = make_silver(make_bronze(sources, "local", ingested_at))
+    pd.DataFrame(silver).to_csv(SAMPLE / "silver.csv", index=False, lineterminator="\n")
+    print(f"silver.csv: {len(silver):,} rows ({len(quarantine):,} rows quarantined)")
+
+
+if __name__ == "__main__":
+    main()

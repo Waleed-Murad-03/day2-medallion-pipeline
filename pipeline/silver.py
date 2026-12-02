@@ -1,8 +1,9 @@
-"""Silver: validate, type and join the Bronze rows (PROJECT_CONTEXT.md section 5.1).
+"""Silver: clean, type and join the Bronze rows so they are ready for ML training.
 
-Each source file is validated on its own first, so every bad row can be traced
-to its file and row number. Bad rows go to quarantine with the reason. The valid
-train rows are then joined with stores, holidays, oil and transactions.
+Bronze already chose the columns and rows; Silver only cleans them. Each source
+file is validated on its own first, so every bad row can be traced to its file
+and row number. Bad rows go to quarantine with the reason. The valid train rows
+are then joined with stores, holidays and transactions.
 
 To save Silver as a CSV from the local sample, without Blob or Cosmos:
     python -m pipeline.silver   -> data/sample/silver.csv
@@ -15,11 +16,9 @@ from pathlib import Path
 
 import pandas as pd
 
-from pipeline.bronze import SOURCE_FILES, make_bronze
+from pipeline.bronze import SOURCE_FILES, TRAIN_FILE, make_bronze
 
 SAMPLE = Path(__file__).resolve().parent.parent / "data" / "sample"
-
-TRAIN_FILE = "train_100k.csv"
 
 SILVER_COLUMNS = [
     "id",
@@ -33,14 +32,12 @@ SILVER_COLUMNS = [
     "store_type",
     "cluster",
     "is_holiday",
-    "oil_price",
     "transactions",
 ]
 
-# Required columns of each source file and their types. "optional_float" may be
-# empty: oil has missing prices, which are filled later.
+# The type of each column Bronze keeps.
 SCHEMAS = {
-    "train_100k.csv": {
+    TRAIN_FILE: {
         "date": "date",
         "store_nbr": "int",
         "family": "text",
@@ -54,7 +51,6 @@ SCHEMAS = {
         "type": "text",
         "cluster": "int",
     },
-    "oil.csv": {"date": "date", "dcoilwtico": "optional_float"},
     "transactions.csv": {"date": "date", "store_nbr": "int", "transactions": "int"},
     "holidays_events.csv": {
         "date": "date",
@@ -67,13 +63,12 @@ SCHEMAS = {
 
 # Columns that identify a row. A duplicate would double rows in the joins.
 KEYS = {
-    "train_100k.csv": ["date", "store_nbr", "family"],
+    TRAIN_FILE: ["date", "store_nbr", "family"],
     "stores.csv": ["store_nbr"],
-    "oil.csv": ["date"],
     "transactions.csv": ["date", "store_nbr"],
 }
 
-NON_NEGATIVE = ["sales", "onpromotion", "transactions", "dcoilwtico"]
+NON_NEGATIVE = ["sales", "onpromotion", "transactions"]
 
 # Holiday types that make the day a day off. "Work Day" is a Saturday worked to
 # make up a Bridge day, and "Event" (e.g. Black Friday) is a normal working day.
@@ -98,22 +93,17 @@ def flag(errors, mask, code, detail):
 
 def type_columns(table, schema, errors):
     """Convert the text columns to their types and flag values that cannot be converted."""
-    missing = [column for column in schema if column not in table.columns]
-    if missing:
-        raise ValueError(f"Missing required columns: {missing}")
-
     typed = pd.DataFrame(index=table.index)
     for column, kind in schema.items():
         text = table[column].astype(str).str.strip()
         empty = text == ""
         bad_value = f"{column} has an invalid value: '" + text + "'"
-        if kind != "optional_float":
-            flag(errors, empty, "missing_value", f"{column} is empty")
+        flag(errors, empty, "missing_value", f"{column} is empty")
 
         if kind == "date":
             typed[column] = pd.to_datetime(text, format="%Y-%m-%d", errors="coerce")
             flag(errors, typed[column].isna(), "invalid_date", bad_value)
-        elif kind in ("int", "float", "optional_float"):
+        elif kind in ("int", "float"):
             typed[column] = pd.to_numeric(text, errors="coerce")
             flag(errors, typed[column].isna() & ~empty, "invalid_number", bad_value)
             if kind == "int":
@@ -185,19 +175,12 @@ def holiday_days(holidays, stores):
     return pd.concat(pairs).drop_duplicates()
 
 
-def daily_oil_prices(oil, dates):
-    """Give every date an oil price: oil has weekdays only and some gaps, so forward-fill then back-fill."""
-    all_dates = pd.date_range(min(oil["date"].min(), dates.min()), dates.max())
-    prices = oil.set_index("date")["dcoilwtico"].reindex(all_dates).ffill().bfill()
-    return prices.rename("oil_price").rename_axis("date").reset_index()
-
-
 def family_id(family):
     """Make the family safe for a Cosmos id: BREAD/BAKERY -> BREAD-BAKERY."""
     return family.str.replace("/", "-").str.replace(" ", "-")
 
 
-def join_tables(train, stores, holidays, oil, transactions):
+def join_tables(train, stores, holidays, transactions):
     """Join the valid train rows with the other sources into the Silver columns."""
     table = train.merge(
         stores.rename(columns={"type": "store_type"}),
@@ -210,7 +193,6 @@ def join_tables(train, stores, holidays, oil, transactions):
     table = table.merge(holiday_pairs, on=["date", "store_nbr"], how="left")
     table["is_holiday"] = table["is_holiday"].notna()
 
-    table = table.merge(daily_oil_prices(oil, table["date"]), on="date", how="left")
     table = table.merge(
         transactions, on=["date", "store_nbr"], how="left", validate="many_to_one"
     )
@@ -237,12 +219,10 @@ def make_silver(bronze_items):
     quarantine += bad
     transactions, bad = validate(tables["transactions.csv"], "transactions.csv", store_numbers)
     quarantine += bad
-    oil, bad = validate(tables["oil.csv"], "oil.csv")
-    quarantine += bad
     holidays, bad = validate(tables["holidays_events.csv"], "holidays_events.csv")
     quarantine += bad
 
-    silver = join_tables(train, stores, holidays, oil, transactions)
+    silver = join_tables(train, stores, holidays, transactions)
     return to_items(silver), quarantine
 
 

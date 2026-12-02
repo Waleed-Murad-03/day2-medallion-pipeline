@@ -1,6 +1,7 @@
-"""Create the fixed 100k sample in data/sample/ (PROJECT_CONTEXT.md section 4.1).
+"""Create the fixed ~300k sample in data/sample/ (PROJECT_CONTEXT.md section 4.1).
 
-train.csv is sorted by date, store_nbr, family and cut to its last 100,000 rows.
+train.csv is sorted by date, store_nbr, family and cut to its last 168 full days
+(168 x 1,782 = 299,376 rows), so no day is missing stores or families.
 oil, transactions and holidays_events are cut to the same date range; stores is
 kept whole. Values are read and written as text, so they stay exactly as in the
 Kaggle files.
@@ -16,7 +17,8 @@ import pandas as pd
 DATA = Path(__file__).resolve().parent.parent / "data"
 RAW = DATA / "raw"
 SAMPLE = DATA / "sample"
-SAMPLE_ROWS = 100_000
+SAMPLE_DAYS = 168
+TRAIN_FILE = "train_300k.csv"
 FILES_CUT_BY_DATE = ["oil.csv", "transactions.csv", "holidays_events.csv"]
 
 
@@ -41,11 +43,11 @@ def main():
     SAMPLE.mkdir(parents=True, exist_ok=True)
 
     train = read_raw("train.csv").sort_values(["date", "store_nbr", "family"], key=sort_key)
-    train = train.tail(SAMPLE_ROWS)
-    first_date, last_date = train["date"].iloc[0], train["date"].iloc[-1]
-    write_sample(train, "train_100k.csv")
-    first_day_rows = (train["date"] == first_date).sum()
-    print(f"   dates {first_date} to {last_date} ({first_day_rows:,} rows on {first_date})")
+    first_date = train["date"].drop_duplicates().iloc[-SAMPLE_DAYS]
+    train = train[train["date"] >= first_date]
+    last_date = train["date"].iloc[-1]
+    write_sample(train, TRAIN_FILE)
+    print(f"   dates {first_date} to {last_date} ({SAMPLE_DAYS} days)")
 
     for name in FILES_CUT_BY_DATE:
         table = read_raw(name)

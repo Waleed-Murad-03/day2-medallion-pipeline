@@ -1,6 +1,6 @@
 """Run the pipeline: Blob lakehouse/raw/ -> bronze -> silver + quarantine -> gold in Cosmos DB.
 
-Upload the five files from data/sample/ with POST /upload first.
+Upload the files in bronze.SOURCE_FILES from data/sample/ with POST /upload first.
 Run from the repo root: python -m pipeline.run_pipeline
 """
 

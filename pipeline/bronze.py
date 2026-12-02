@@ -1,4 +1,12 @@
-"""Bronze: the sample CSVs from Blob Storage, row by row, unchanged, plus metadata."""
+"""Bronze: the source CSVs from Blob Storage, cut to the columns and rows we use, plus metadata.
+
+Bronze only selects: values stay exactly as received (text). Typing and cleaning
+happen in Silver. What is dropped, and why:
+- oil.csv: the EDA found a low correlation between oil price and sales.
+- train rows of every family except the five top sellers in FAMILIES.
+- columns no later layer uses: train `id` (Silver builds its own id) and
+  holidays `description`.
+"""
 
 import csv
 import io
@@ -15,13 +23,15 @@ CONNECTION_STRING = os.getenv(
 )
 LAKEHOUSE_CONTAINER = "lakehouse"
 RAW_PREFIX = "raw/"
-SOURCE_FILES = [
-    "train_100k.csv",
-    "stores.csv",
-    "oil.csv",
-    "transactions.csv",
-    "holidays_events.csv",
-]
+TRAIN_FILE = "train_300k.csv"
+KEEP_COLUMNS = {
+    TRAIN_FILE: ["date", "store_nbr", "family", "sales", "onpromotion"],
+    "stores.csv": ["store_nbr", "city", "state", "type", "cluster"],
+    "transactions.csv": ["date", "store_nbr", "transactions"],
+    "holidays_events.csv": ["date", "type", "locale", "locale_name", "transferred"],
+}
+SOURCE_FILES = list(KEEP_COLUMNS)
+FAMILIES = ["GROCERY I", "BEVERAGES", "PRODUCE", "CLEANING", "DAIRY"]
 
 
 def read_source_files():
@@ -40,15 +50,28 @@ def read_source_files():
     return sources
 
 
-def make_bronze(sources, batch_id, ingested_at):
-    """Build one item per source row: the row exactly as received, plus ingestion metadata.
+def select_rows(source_file, rows):
+    """Yield (row number in the source file, row cut to KEEP_COLUMNS) for the rows we keep."""
+    columns = KEEP_COLUMNS[source_file]
+    missing = [column for column in columns if rows and column not in rows[0]]
+    if missing:
+        raise ValueError(f"{source_file} is missing columns: {missing}")
+    for row_number, row in enumerate(rows, start=1):
+        if source_file == TRAIN_FILE and row["family"] not in FAMILIES:
+            continue
+        yield row_number, {column: row[column] for column in columns}
 
-    The row is kept under "row" because train.csv has its own `id` column, which
-    would otherwise clash with the Cosmos item id.
+
+def make_bronze(sources, batch_id, ingested_at):
+    """Build one item per kept source row: its kept columns as received, plus ingestion metadata.
+
+    row_number is the row's position in the source file, so a row can still be
+    traced back after the rows before it were dropped. The row is kept under
+    "row" so its columns cannot clash with the Cosmos item fields.
     """
     items = []
-    for source_file, rows in sources.items():
-        for row_number, row in enumerate(rows, start=1):
+    for source_file in SOURCE_FILES:
+        for row_number, row in select_rows(source_file, sources[source_file]):
             items.append(
                 {
                     "id": f"{source_file}-{row_number}",

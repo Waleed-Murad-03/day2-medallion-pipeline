@@ -19,7 +19,9 @@ It prints the 5 slowest tests at the end; the whole suite takes a few seconds.
 | File | Covers |
 |---|---|
 | `tests/conftest.py` | Shared setup: points `STORES_PATH` at the fixture (the API reads it on import), the source-file fixtures, a `TestClient`, a login helper per demo user, a fake `read_layer` |
-| `tests/test_pipeline.py` | Bronze keeps the 5 families and the original text values with metadata; Bronze + Silver give the same ids when run twice; Silver has one row per valid train row; Gold totals match Silver; model Gold items have Cosmos-safe ids; `read_items` strips Cosmos fields; `run_pipeline` saves each layer before reading it back |
+| `tests/test_pipeline.py` | Bronze keeps the 5 families and the original text values with metadata; Bronze + Silver give the same ids when run twice; Silver has one row per valid train row; Gold totals match Silver; model Gold items have Cosmos-safe ids; `read_items` strips Cosmos fields; `run_pipeline` saves each layer before reading it back, reports each stage, saves the drift snapshot, and reports `failed` (then re-raises) when a step breaks |
+| `tests/test_drift.py` | PSI and the OK / Warning / Drift thresholds; transactions counted once per store-day; weekly MAE on the test weeks skips rows without sales; first run → not enough data; same data again → OK; sales ×1.5 and more promotions → Drift; the reference is always the first run |
+| `tests/test_metrics.py` | `GET /metrics` with Cosmos faked: requests counted per route template (not `/metrics` itself); Cosmos down → `favorita_cosmos_up 0` and still 200; empty Cosmos → no values instead of errors; layer counts and stage; scores of the latest model only; one run → status −1, two runs → latest drift |
 | `tests/test_api.py` | The RBAC matrix (every role, no token, fake token on every read/predict endpoint); wrong login → 401; expired and edited tokens → 401; `/predict` returns a number ≥ 0 and rejects bad bodies and unknown stores with 422; `/upload` roles, `.txt` → 400, CSV saved under `raw/` (Blob mocked) |
 
 ## Fixtures

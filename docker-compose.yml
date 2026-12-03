@@ -2,6 +2,8 @@
 #   azurite-blob + cosmos-emulator   storage (Blob lakehouse, Cosmos medallion layers)
 #   pipeline   one-off job: seed raw CSVs -> bronze -> silver -> train model -> gold
 #   api        serves the model the pipeline just trained (starts after it succeeds)
+#   prometheus scrapes the api's /metrics every 10 s     http://127.0.0.1:9090
+#   grafana    developer dashboard on Prometheus         http://127.0.0.1:3000
 #
 #   docker compose up -d --build              run everything (training takes 10-30 min)
 #   docker compose logs -f pipeline           follow the pipeline
@@ -74,6 +76,38 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    container_name: prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana-oss:13.0.2
+    container_name: grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      # Read on Grafana's first start only; later it lives in the grafana_data volume
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-favorita-grafana}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/favorita-monitoring.json
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
 volumes:
   azurite_data:
   model_artifacts:
+  prometheus_data:
+  grafana_data:

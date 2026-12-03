@@ -4,6 +4,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 
 from azure.cosmos import CosmosClient, PartitionKey
+from azure.cosmos.exceptions import CosmosResourceNotFoundError
 
 COSMOS_ENDPOINT = os.getenv("COSMOS_ENDPOINT", "http://localhost:8081")
 COSMOS_KEY = os.getenv(
@@ -11,6 +12,8 @@ COSMOS_KEY = os.getenv(
     "C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==",
 )
 COSMOS_DATABASE = os.getenv("COSMOS_DATABASE", "favorita")
+# Pipeline status and drift snapshots, partitioned by record_type (see pipeline/status.py)
+MONITORING_CONTAINER = "monitoring"
 
 # Container name -> partition key path
 PARTITION_KEYS = {
@@ -20,6 +23,7 @@ PARTITION_KEYS = {
     "gold": "/store_nbr",
     "forecasts": "/store_nbr",
     "model_metrics": "/model_version",
+    MONITORING_CONTAINER: "/record_type",
 }
 
 
@@ -55,3 +59,17 @@ def read_items(database, name):
     ]
     print(f"   read {len(items):,} items from '{name}'")
     return items
+
+
+def read_partition(database, name, key):
+    """Return every item of one partition, without Cosmos fields; [] if the container is missing.
+
+    Unlike get_container, this never creates the container, so read-only callers
+    (the API's /metrics) leave Cosmos as they found it.
+    """
+    container = database.get_container_client(name)
+    try:
+        items = list(container.query_items("SELECT * FROM c", partition_key=key))
+    except CosmosResourceNotFoundError:
+        return []
+    return [{k: v for k, v in item.items() if not k.startswith("_")} for item in items]

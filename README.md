@@ -84,6 +84,7 @@ We started with EDA (`notebooks/eda.ipynb`) to decide **what data to keep** befo
 | ------------------ | ------------------------------------------------ |
 | bronze, quarantine | `/source_file`                                   |
 | silver, gold       | `/store_nbr` (model summary items use `"model"`) |
+| monitoring         | `/record_type`: `pipeline_status` (current stage), `drift_snapshot` (one per run) |
 
 ---
 
@@ -135,6 +136,7 @@ Log in with `POST /token` to get a JWT that carries your **role**, then send it 
 | Endpoint                  | What it does                                           | admin  | engineer | analyst | viewer |
 | ------------------------- | ------------------------------------------------------ | :----: | :------: | :-----: | :----: |
 | `GET /health`             | API is alive                                           | public |  public  | public  | public |
+| `GET /metrics`            | Prometheus metrics (counts and scores, no data rows)   | public |  public  | public  | public |
 | `POST /token`             | Log in                                                 | public |  public  | public  | public |
 | `GET /me`                 | Who am I                                               |   ✅   |    ✅    |   ✅    |   ✅   |
 | `POST /upload`            | Upload a CSV to Blob                                   |   ✅   |    ✅    |   ❌    |   ❌   |
@@ -178,6 +180,7 @@ docker compose logs -f pipeline     # seed -> bronze -> silver -> train -> gold 
 | `azurite-blob`, `cosmos-emulator` | Blob lakehouse + Cosmos medallion layers |
 | `pipeline` | One-off job: uploads `data/sample` to `lakehouse/raw/`, runs `pipeline.run_pipeline`, writes the model to the `model_artifacts` volume |
 | `api` | Starts **only after the pipeline succeeds** and serves the freshly trained model on **http://127.0.0.1:8000/docs** |
+| `prometheus`, `grafana` | Live developer dashboard: see [📈 Monitoring](#-monitoring-prometheus--grafana) |
 
 - Retrain: `docker compose run --rm pipeline`, then `docker compose restart api` to serve the new model.
 - Serve the last model without retraining: `docker compose up -d --no-deps api`.
@@ -217,6 +220,7 @@ saved 54,462 items into 'bronze'
 saved 45,360 items into 'silver'
 saved 0 items into 'quarantine'
 saved 18,263 items into 'gold'
+saved 1 items into 'monitoring'
 Done!
 ```
 
@@ -228,18 +232,72 @@ Done!
 
 ---
 
+## 📈 Monitoring: Prometheus + Grafana
+
+A live dashboard for developers, started by `docker compose up` with everything else. It shows what is happening **now**: no sales data goes to Prometheus.
+
+```
+Cosmos DB ──read on each scrape──► API GET /metrics ◄──every 10 s── Prometheus ◄── Grafana
+```
+
+| What | Where |
+| --- | --- |
+| **Grafana** dashboard | **http://127.0.0.1:3000**, user `admin`, password `GRAFANA_ADMIN_PASSWORD` from `.env` (copy `.env.example`), default `favorita-grafana` |
+| Prometheus (queries, targets) | http://127.0.0.1:9090 |
+| Raw metrics | http://127.0.0.1:8000/metrics (what each metric means: `app/monitoring.py`) |
+
+Grafana reads the password **only on its first start** (then it is kept in the `grafana_data` volume); to change it later: `docker compose exec grafana grafana cli admin reset-admin-password <new password>`. The data source and the dashboard are provisioned from `monitoring/`, so edit the JSON in the repo, not in the UI.
+
+**Panels:** pipeline status and stage over time · items per layer · model accuracy, R², MAE/RMSE vs the seasonal-naive baseline, scores per family · API request rate, p95 latency, error responses, `/predict` outcomes · drift.
+
+Prometheus scrapes the API, and the API only starts after the first pipeline run, so panels show **No data** until then. On later runs (`docker compose run --rm pipeline`) the stage panel follows the run live.
+
+### Drift
+
+At the end of every run, the pipeline saves a **drift snapshot** to the Cosmos `monitoring` container (step 4, `pipeline/drift.py`), compared with the **first run**:
+
+| Check | Method | 🟢 OK | 🟡 Warning | 🔴 Drift |
+| --- | --- | --- | --- | --- |
+| Data drift: `sales`, `onpromotion`, `transactions` | PSI on 10 bins cut at the first run's deciles | < 0.10 | 0.10–0.25 | ≥ 0.25 |
+| Model drift | MAE on each test week (rows with real sales) vs the same week of the first run | < +10% | +10–25% | ≥ +25% |
+
+With only one run there is nothing to compare: the drift panels show **Not enough data yet**. The model is never retrained by this step; it uses the model that run trained.
+
+**Try it:** make a changed copy of the train file, upload it, re-run the pipeline:
+
+```powershell
+# 1. 50% more sales and more promotions. Keep the file name and the rows: the time split checks the row counts.
+New-Item -ItemType Directory -Force data\drift
+python -c "import pandas as pd; d = pd.read_csv('data/sample/train_300k.csv'); d['sales'] *= 1.5; d['onpromotion'] = d['onpromotion'] * 2 + 3; d.to_csv('data/drift/train_300k.csv', index=False)"
+
+# 2. Upload it with POST /upload (replaces lakehouse/raw/train_300k.csv)
+$token = (Invoke-RestMethod -Method Post http://127.0.0.1:8000/token -ContentType application/json -Body '{"username":"engineer","password":"engineer123"}').access_token
+curl.exe -H "Authorization: Bearer $token" -F "file=@data/drift/train_300k.csv" http://127.0.0.1:8000/upload
+
+# 3. Re-run only the pipeline. Not plain `docker compose run --rm pipeline`: its first step
+#    re-uploads data/sample/ and would overwrite the file you just uploaded.
+docker compose run --rm pipeline python -m pipeline.run_pipeline
+```
+
+While it runs, the stage panel moves through bronze → silver → training → gold → drift → complete. Then the drift row changes colour: `onpromotion` turns red (PSI ≈ 0.78), `sales` yellow (PSI ≈ 0.18: ×1.5 moves each value only about one decile bin, though its mean is +50%), the model red (its error grows with the sales), and `transactions` stays green. To go back to green, upload the original `data/sample/train_300k.csv` and run step 3 again.
+
+---
+
 ## 📁 Project structure
 
 ```
 .
 ├── app/
-│   └── main.py              # FastAPI: login, RBAC, /upload, /silver, /gold, /predict
+│   ├── main.py              # FastAPI: login, RBAC, /upload, /silver, /gold, /predict, /metrics
+│   └── monitoring.py        # Prometheus metrics: API traffic + pipeline, model and drift state
 ├── pipeline/
 │   ├── make_sample.py       # Kaggle files → 300k sample in data/sample/
 │   ├── bronze.py            # Blob → Bronze
 │   ├── silver.py            # Bronze → Silver + Quarantine (cleaning, validation, joins)
 │   ├── gold.py              # Silver + model results → Gold
 │   ├── cosmos_client.py     # Cosmos helpers: save and read containers
+│   ├── status.py            # Current pipeline stage, for the dashboard
+│   ├── drift.py             # Drift snapshot: this run vs the first run
 │   └── run_pipeline.py      # Runs every layer in order, each reading the one before
 ├── ml/
 │   ├── load_silver.py       # Reads Silver from Cosmos
@@ -248,6 +306,7 @@ Done!
 │   ├── baselines.py         # Simple baselines the model must beat
 │   ├── train.py             # Tuning, evaluation, artifacts
 │   └── artifacts/           # model.joblib, metrics.json, comparison.csv
+├── monitoring/              # prometheus.yml + Grafana data source and dashboard (provisioned)
 ├── notebooks/eda.ipynb      # Exploratory data analysis
 ├── scripts/                 # Blob and Cosmos smoke tests
 ├── docker-compose.yml       # Emulators + pipeline job + API (full stack)

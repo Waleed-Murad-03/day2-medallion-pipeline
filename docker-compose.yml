@@ -1,3 +1,21 @@
+# Full local MLOps stack:
+#   azurite-blob + cosmos-emulator   storage (Blob lakehouse, Cosmos medallion layers)
+#   pipeline   one-off job: seed raw CSVs -> bronze -> silver -> train model -> gold
+#   api        serves the model the pipeline just trained (starts after it succeeds)
+#
+#   docker compose up -d --build              run everything (training takes 10-30 min)
+#   docker compose logs -f pipeline           follow the pipeline
+#   docker compose run --rm pipeline          retrain later; then: docker compose restart api
+#   docker compose up -d --no-deps api        serve the last trained model without retraining
+
+x-app-env: &app-env
+  AZURE_STORAGE_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite-blob:10000/devstoreaccount1;"
+  COSMOS_ENDPOINT: http://cosmos-emulator:8081
+  COSMOS_KEY: C2y6yDjf5/R+ob0N8A7Cgv30VRDJIWEHLM+4QDU5DE2nQ9nDuVTqobD4b8mGGyPMbIZnqyMsEcaGQy67XIw/Jw==
+  COSMOS_DATABASE: favorita
+  MODEL_PATH: /app/ml/artifacts/model.joblib
+  STORES_PATH: /app/data/sample/stores.csv
+
 services:
   azurite-blob:
     image: mcr.microsoft.com/azure-storage/azurite
@@ -15,5 +33,47 @@ services:
       - "8081:8081"
       - "1234:1234"
 
+  pipeline:
+    build: .
+    image: medallion-app:latest
+    container_name: medallion-pipeline
+    command: ["sh", "-c", "python -m pipeline.seed_raw && python -m pipeline.run_pipeline"]
+    environment:
+      <<: *app-env
+    volumes:
+      - ./data/sample:/app/data/sample:ro   # create it first: python pipeline/make_sample.py
+      - model_artifacts:/app/ml/artifacts   # the trained model, shared with the api
+    depends_on:
+      - azurite-blob
+      - cosmos-emulator
+    restart: "no"
+
+  api:
+    image: medallion-app:latest
+    container_name: medallion-api
+    environment:
+      <<: *app-env
+      JWT_SECRET: ${JWT_SECRET:-day-2-demo-secret}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data/sample:/app/data/sample:ro
+      - model_artifacts:/app/ml/artifacts:ro
+    depends_on:
+      pipeline:
+        condition: service_completed_successfully
+      azurite-blob:
+        condition: service_started
+      cosmos-emulator:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
 volumes:
   azurite_data:
+  model_artifacts:

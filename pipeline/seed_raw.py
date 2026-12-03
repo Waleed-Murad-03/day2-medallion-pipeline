@@ -14,6 +14,7 @@ from azure.storage.blob import BlobServiceClient
 
 from pipeline.bronze import CONNECTION_STRING, LAKEHOUSE_CONTAINER, RAW_PREFIX, SOURCE_FILES
 from pipeline.cosmos_client import get_database
+from pipeline.status import set_failed, set_stage
 
 SAMPLE = Path(os.getenv("SAMPLE_DIR", Path(__file__).resolve().parent.parent / "data" / "sample"))
 WAIT_SECONDS = int(os.getenv("WAIT_SECONDS", "300"))
@@ -45,8 +46,18 @@ def main():
     service = BlobServiceClient.from_connection_string(CONNECTION_STRING)
     container = service.get_container_client(LAKEHOUSE_CONTAINER)
     wait_for("Azurite", lambda: list(service.list_containers(results_per_page=1)))
-    wait_for("Cosmos DB", get_database)
+    database = wait_for("Cosmos DB", get_database)
+    set_stage(database, "upload_raw")
 
+    try:
+        upload_sources(container)
+    except Exception as error:
+        set_failed(database, error)
+        raise
+
+
+def upload_sources(container):
+    """Upload each file of SOURCE_FILES from SAMPLE to lakehouse/raw/."""
     try:
         container.create_container()
     except ResourceExistsError:

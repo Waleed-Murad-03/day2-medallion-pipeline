@@ -1,0 +1,10 @@
+# Prometheus scrapes the API's GET /metrics (app/monitoring.py) every 10 seconds.
+# Each scrape reads the live pipeline, model and drift state from Cosmos DB.
+global:
+  scrape_interval: 10s
+  scrape_timeout: 8s
+
+scrape_configs:
+  - job_name: api
+    static_configs:
+      - targets: ["api:8000"]

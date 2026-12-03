@@ -1,0 +1,11 @@
+# Load every dashboard JSON in monitoring/grafana/dashboards/ (mounted at /etc/grafana/dashboards).
+# Edits made in the Grafana UI are not saved: change the JSON file in the repo instead.
+apiVersion: 1
+
+providers:
+  - name: favorita
+    folder: Favorita
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards

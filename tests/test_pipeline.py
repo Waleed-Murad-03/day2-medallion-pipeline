@@ -159,8 +159,19 @@ def test_read_items_strips_the_fields_cosmos_adds(monkeypatch):
     assert items == [{"id": "a", "sales": 1.0}]
 
 
-def test_run_pipeline_saves_each_layer_after_reading_the_previous_one(sources, monkeypatch):
-    # Arrange: an in-memory "Cosmos" that records every save and read, and no real training
+class ZeroModel:
+    """Stands in for the trained model: predicts 0 for every row."""
+
+    def predict(self, features):
+        """Return one zero per row."""
+        return [0.0] * len(features)
+
+
+def fake_cosmos(monkeypatch, sources):
+    """Run the pipeline against an in-memory "Cosmos" with no real training.
+
+    Returns (store, events): what each container holds, and every save, read and stage.
+    """
     store, events = {}, []
 
     def save_items(database, name, items):
@@ -173,24 +184,65 @@ def test_run_pipeline_saves_each_layer_after_reading_the_previous_one(sources, m
         events.append(("read", name))
         return store.get(name, [])
 
+    def set_stage(database, stage, **fields):
+        """Record the stage instead of saving it."""
+        events.append(("stage", stage))
+
     monkeypatch.setattr(run_pipeline, "get_database", lambda: None)
     monkeypatch.setattr(run_pipeline, "read_source_files", lambda: sources)
     monkeypatch.setattr(run_pipeline, "save_items", save_items)
     monkeypatch.setattr(run_pipeline, "read_items", read_items)
+    monkeypatch.setattr(run_pipeline, "set_stage", set_stage)
     monkeypatch.setattr(run_pipeline, "train_and_report", lambda data: fake_metrics())
+    monkeypatch.setattr(run_pipeline, "read_drift_snapshots", lambda database: [])
+    monkeypatch.setattr(run_pipeline, "load_trained_model", ZeroModel)
+    return store, events
+
+
+def test_run_pipeline_saves_each_layer_after_reading_the_previous_one(sources, monkeypatch):
+    # Arrange
+    store, events = fake_cosmos(monkeypatch, sources)
 
     # Act
     run_pipeline.main()
 
-    # Assert: each layer is read back only after it was saved
+    # Assert: each layer is read back only after it was saved, and each step reports its stage
     assert events == [
+        ("stage", "bronze"),
         ("save", "bronze"),
+        ("stage", "silver"),
         ("read", "bronze"),
         ("save", "silver"),
         ("save", "quarantine"),
+        ("stage", "training"),
         ("read", "silver"),
+        ("stage", "gold"),
         ("save", "gold"),
+        ("stage", "drift"),
+        ("save", "monitoring"),
+        ("stage", "complete"),
     ]
     assert len(store["silver"]) == len(sources[TRAIN_FILE])
     record_types = {item["record_type"] for item in store["gold"]}
     assert {"daily_store_totals", "model_summary"} <= record_types
+    [snapshot] = store["monitoring"]
+    assert snapshot["record_type"] == "drift_snapshot"
+
+
+def test_run_pipeline_reports_failed_and_reraises(sources, monkeypatch):
+    # Arrange: training breaks
+    _, events = fake_cosmos(monkeypatch, sources)
+
+    def broken_training(data):
+        """Fail like a real training error would."""
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(run_pipeline, "train_and_report", broken_training)
+    failures = []
+    monkeypatch.setattr(run_pipeline, "set_failed", lambda database, error: failures.append(error))
+
+    # Act / Assert
+    with pytest.raises(RuntimeError, match="boom"):
+        run_pipeline.main()
+    assert [str(error) for error in failures] == ["boom"]
+    assert ("stage", "complete") not in events

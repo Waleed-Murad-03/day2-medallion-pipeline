@@ -11,6 +11,7 @@ Log in with POST /token to get a JWT that carries your role, then send it as
     POST /upload               x          x
 
 401 = missing, wrong or expired token. 403 = valid token, role not allowed.
+GET /health and GET /metrics (Prometheus, see app/monitoring.py) need no token.
 Run from the repo root: fastapi dev app/main.py
 """
 
@@ -28,10 +29,12 @@ import numpy as np
 import pandas as pd
 from azure.core.exceptions import ResourceExistsError
 from azure.storage.blob import BlobServiceClient
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
+from app.monitoring import record_request
 from ml.features import build_features
 from pipeline.cosmos_client import get_container, get_database
 
@@ -89,6 +92,21 @@ class PredictRequest(BaseModel):
 
 app = FastAPI(title="Favorita sales API")
 bearer = HTTPBearer(auto_error=False)
+
+
+@app.middleware("http")
+async def measure_requests(request: Request, call_next):
+    """Count and time every request per route for GET /metrics; the response is unchanged."""
+    started = time.perf_counter()
+    status_code = 500  # if the endpoint raises, the client gets a 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    finally:
+        route = getattr(request.scope.get("route"), "path", "unmatched")
+        if route != "/metrics":
+            record_request(request.method, route, status_code, time.perf_counter() - started)
 
 
 # --- Helper functions: build and check tokens ---
@@ -192,6 +210,12 @@ def read_layer(name, store_nbr):
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    """Prometheus metrics: API traffic plus pipeline, model and drift state (no data rows)."""
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.post("/token")

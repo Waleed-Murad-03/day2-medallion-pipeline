@@ -19,3 +19,7 @@ Thumbs.db
 
 # Data is never committed (PROJECT_CONTEXT.md section 9)
 data/
+
+# Test outputs
+.pytest_cache/
+reports/

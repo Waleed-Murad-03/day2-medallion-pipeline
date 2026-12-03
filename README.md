@@ -200,6 +200,8 @@ Done!
 
 7. Browse the layers at **http://localhost:1234** (database `favorita`), and try the API in `/docs`.
 
+**Tests** need none of the above (no Docker, no `data/`): `pip install -r requirements-dev.txt`, then `pytest`. GitHub Actions runs them on every pull request; see [docs/TESTING.md](docs/TESTING.md).
+
 > `data/` is in `.gitignore`: the Kaggle files are too big for GitHub. The emulator keys in the code and `.env.example` are Microsoft's public development keys; never commit real Azure keys.
 
 ---
@@ -226,8 +228,13 @@ Done!
 │   └── artifacts/           # model.joblib, metrics.json, comparison.csv
 ├── notebooks/eda.ipynb      # Exploratory data analysis
 ├── scripts/                 # Blob and Cosmos smoke tests
+├── tests/                   # pytest suite + small fixture CSVs (see docs/TESTING.md)
+├── docs/                    # Topic docs (testing and CI)
+├── .github/workflows/ci.yml # CI: runs pytest on every pull request and push to main
 ├── docker-compose.yml       # Azurite + Cosmos DB emulators
-├── requirements.txt
+├── requirements.txt         # Pinned runtime packages
+├── requirements-dev.txt     # + test tools (pytest, httpx)
+├── pytest.ini
 ├── .env.example
 └── PROJECT_CONTEXT.md       # Team rules and contracts
 ```
@@ -243,7 +250,7 @@ Done!
 - Forecast **all 33 product families** and a longer history (yearly seasonality, Christmas)
 - Add **sales lag features** (for example last month's sales) shifted far enough to avoid leakage
 - Add API endpoints that **trigger** the pipeline and training, and store real users and hashed passwords instead of demo users
-- Add **automated tests + GitHub Actions CI** and a **Dockerfile** for the API
+- Add a **Dockerfile** for the API and build it in CI
 - Deploy to **real Azure** by switching the environment variables
 
 ## ⚠️ Known limitations

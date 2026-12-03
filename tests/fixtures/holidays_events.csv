@@ -1,0 +1,27 @@
+date,type,locale,locale_name,description,transferred
+2017-03-02,Holiday,Local,Manta,Fundacion de Manta,False
+2017-04-01,Holiday,Regional,Cotopaxi,Provincializacion de Cotopaxi,False
+2017-04-12,Holiday,Local,Cuenca,Fundacion de Cuenca,True
+2017-04-13,Transfer,Local,Cuenca,Fundacion de Cuenca,False
+2017-04-14,Holiday,Local,Libertad,Cantonizacion de Libertad,False
+2017-04-14,Holiday,National,Ecuador,Viernes Santo,False
+2017-04-21,Holiday,Local,Riobamba,Cantonizacion de Riobamba,False
+2017-05-01,Holiday,National,Ecuador,Dia del Trabajo,False
+2017-05-12,Holiday,Local,Puyo,Cantonizacion del Puyo,False
+2017-05-13,Additional,National,Ecuador,Dia de la Madre-1,False
+2017-05-14,Event,National,Ecuador,Dia de la Madre,False
+2017-05-24,Holiday,National,Ecuador,Batalla de Pichincha,True
+2017-05-26,Transfer,National,Ecuador,Traslado Batalla de Pichincha,False
+2017-06-23,Holiday,Local,Guaranda,Cantonizacion de Guaranda,False
+2017-06-25,Holiday,Regional,Imbabura,Provincializacion de Imbabura,False
+2017-06-25,Holiday,Local,Latacunga,Cantonizacion de Latacunga,False
+2017-06-25,Holiday,Local,Machala,Fundacion de Machala,False
+2017-07-03,Holiday,Local,El Carmen,Cantonizacion de El Carmen,False
+2017-07-03,Holiday,Local,Santo Domingo,Fundacion de Santo Domingo,False
+2017-07-23,Holiday,Local,Cayambe,Cantonizacion de Cayambe,False
+2017-07-24,Additional,Local,Guayaquil,Fundacion de Guayaquil-1,False
+2017-07-25,Additional,Local,Guayaquil,Fundacion de Guayaquil,False
+2017-08-05,Holiday,Local,Esmeraldas,Fundacion de Esmeraldas,False
+2017-08-10,Holiday,National,Ecuador,Primer Grito de Independencia,True
+2017-08-11,Transfer,National,Ecuador,Traslado Primer Grito de Independencia,False
+2017-08-15,Holiday,Local,Riobamba,Fundacion de Riobamba,False

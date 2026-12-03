@@ -162,6 +162,28 @@ Log in with `POST /token` to get a JWT that carries your **role**, then send it 
 
 ## 🚀 How to run it
 
+### 🐳 Option A: everything in Docker (recommended)
+
+```powershell
+# 1. Put the Kaggle CSVs in data\raw\ and make the 300k sample (data\sample\), once
+python pipeline/make_sample.py
+
+# 2. Build and run the whole MLOps stack
+docker compose up -d --build
+docker compose logs -f pipeline     # seed -> bronze -> silver -> train -> gold (10-30 min)
+```
+
+| Service | What it does |
+|---|---|
+| `azurite-blob`, `cosmos-emulator` | Blob lakehouse + Cosmos medallion layers |
+| `pipeline` | One-off job: uploads `data/sample` to `lakehouse/raw/`, runs `pipeline.run_pipeline`, writes the model to the `model_artifacts` volume |
+| `api` | Starts **only after the pipeline succeeds** and serves the freshly trained model on **http://127.0.0.1:8000/docs** |
+
+- Retrain: `docker compose run --rm pipeline`, then `docker compose restart api` to serve the new model.
+- Serve the last model without retraining: `docker compose up -d --no-deps api`.
+
+### 🐍 Option B: run locally with Python
+
 **Needs:** Python 3.12, Docker Desktop, and the Kaggle "Store Sales – Time Series Forecasting" files.
 
 ```powershell
@@ -228,6 +250,9 @@ Done!
 │   └── artifacts/           # model.joblib, metrics.json, comparison.csv
 ├── notebooks/eda.ipynb      # Exploratory data analysis
 ├── scripts/                 # Blob and Cosmos smoke tests
+├── docker-compose.yml       # Emulators + pipeline job + API (full stack)
+├── Dockerfile               # One image for the pipeline and the API
+├── requirements.txt
 ├── tests/                   # pytest suite + small fixture CSVs (see docs/TESTING.md)
 ├── docs/                    # Topic docs (testing and CI)
 ├── .github/workflows/ci.yml # CI: runs pytest on every pull request and push to main
@@ -250,6 +275,7 @@ Done!
 - Forecast **all 33 product families** and a longer history (yearly seasonality, Christmas)
 - Add **sales lag features** (for example last month's sales) shifted far enough to avoid leakage
 - Add API endpoints that **trigger** the pipeline and training, and store real users and hashed passwords instead of demo users
+- Add **automated tests + GitHub Actions CI**
 - Add a **Dockerfile** for the API and build it in CI
 - Deploy to **real Azure** by switching the environment variables
 

@@ -2,10 +2,10 @@
 
 > **Give this whole file to your AI assistant before asking it to write any code.**
 > It is the single source of truth for the team. If your AI suggests something that
-> breaks a rule or contract here, reject it and ask Waleed first.
+> breaks a rule or contract here, reject it and raise it with the team first.
 >
 > Suggested first message to your AI:
-> *"Read PROJECT_CONTEXT.md. I am <your name>. Only work on my tasks and my folders.
+> *"Read PROJECT_CONTEXT.md.
 > Follow every contract and rule in it exactly. Do not invent column names, endpoints,
 > container names or file paths that are not in this document."*
 
@@ -21,19 +21,6 @@ Example: *Store 12, BEVERAGES, 2017-08-10 → predicted 2,430 units.*
 1. The model beats a simple baseline (lower MAE).
 2. The secure API returns a forecast.
 3. If data or model checks fail, GitHub blocks the merge.
-
----
-
-## 2. Team and ownership
-
-| Member | Role | Owns these folders/files | Main deliverables |
-|---|---|---|---|
-| **Waleed** (lead) | Infra, API, RBAC, Docker, CI | `app/`, `Dockerfile`, `docker-compose.yml`, `.github/`, `README.md`, this file | Repo setup, JWT + roles, `/upload`, `/predict`, API tests, Docker image, GitHub Actions, final demo |
-| **Lorenzo** | Data engineer | `pipeline/`, `scripts/` | 100k sample, Bronze / Silver / Quarantine / Gold in Cosmos, ingestion metadata |
-| **Diya** | Data analyst + data quality | `notebooks/`, `tests/test_data.py`, `tests/fixtures/` | EDA notebook + findings, data validation rules, small CI sample file, data tests |
-| **Shreedive** | ML engineer | `ml/`, `models/`, `tests/test_model.py` | Features, 70/10/20 time split, baseline vs model, `model.joblib`, `metrics.json`, model tests |
-
-**Rule: only edit your own folders.** If you need a change in someone else's file, ask them or open a PR and tag them.
 
 ---
 
@@ -101,7 +88,7 @@ Validation is for tuning. Test is used **once** at the end.
 
 ---
 
-## 5. Shared contracts (DO NOT CHANGE without the lead)
+## 5. Shared contracts (DO NOT CHANGE without team agreement)
 
 ### 5.1 Silver column names (snake_case, exact)
 
@@ -164,6 +151,7 @@ Database: **`favorita`**
 - `family_id` = family with `/` and spaces replaced by `-` (e.g. `BREAD/BAKERY` → `BREAD-BAKERY`). **Cosmos ids cannot contain `/`.**
 - Every Bronze item also has: `batch_id`, `ingested_at` (ISO time), `source_file`.
 - Quarantine items also have: `error_code`, `error_detail`, `original_row`.
+- Gold daily items (`record_type` `daily_store_totals`) have `total_sales`, `total_promotions`, `families_sold`.
 - Always use `upsert_item` so the pipeline can run again safely.
 - Save in parallel (`ThreadPoolExecutor`, about 16 workers), like Day 2.
 
@@ -227,80 +215,19 @@ Read every setting with `os.getenv("NAME", default)`. **Never hard-code real sec
 ├── .env.example
 ├── .gitignore                  # data/, .venv/, __pycache__/, .env
 ├── .github/workflows/ci.yml
-├── app/            (Waleed)    main.py, auth.py, schemas.py
-├── pipeline/       (Lorenzo)   make_sample.py, cosmos_client.py, bronze.py, silver.py, gold.py, run_pipeline.py
-├── scripts/        (Lorenzo)   azurite_crud.py, cosmos_crud.py   (smoke tests)
-├── ml/             (Shreedive) features.py, split.py, train.py
-├── models/         (Shreedive) model.joblib, metrics.json, lookups.json
-├── notebooks/      (Diya)      eda.ipynb
+├── app/            main.py, auth.py, schemas.py
+├── pipeline/       make_sample.py, cosmos_client.py, bronze.py, silver.py, gold.py, run_pipeline.py
+├── scripts/        azurite_crud.py, cosmos_crud.py   (smoke tests)
+├── ml/             features.py, split.py, train.py
+├── models/         model.joblib, metrics.json, lookups.json
+├── notebooks/      eda.ipynb
 ├── tests/
-│   ├── fixtures/sample_train.csv   (Diya: ~2,000 rows covering all 3 split periods)
-│   ├── test_data.py   (Diya)
-│   ├── test_model.py  (Shreedive)
-│   ├── test_api.py    (Waleed)
-│   └── test_docker.py (Waleed)
+│   ├── fixtures/sample_train.csv   (~2,000 rows covering all 3 split periods)
+│   ├── test_data.py
+│   ├── test_model.py
+│   ├── test_api.py
+│   └── test_docker.py
 └── data/           (NOT in git)  raw/  sample/
-```
-
----
-
-## 7. Tasks per person (in order)
-
-### Waleed (lead)
-1. Create the repo skeleton (all folders + this file + `.gitignore`, `requirements.txt`, `.env.example`, `docker-compose.yml`). Add collaborators. Protect `main`.
-2. `app/auth.py`: JWT login with `role` in the token, plus `require_roles(*roles)` dependency (401 / 403).
-3. `app/main.py`: `/health`, `/token`, `/upload`, `/gold/{store_nbr}`, `/predict` (start with a temporary DummyRegressor until Shreedive's model is ready).
-4. `tests/test_api.py`: 200 / 401 / 403 / 422 for every protected endpoint, using `TestClient`.
-5. `Dockerfile` + `tests/test_docker.py`: the image builds, `model.joblib` is inside, no `.env` copied.
-6. `.github/workflows/ci.yml`: on pull request to main → install → pytest → upload evidence → docker build (only if tests pass). Make the check required.
-7. README + final demo.
-
-### Lorenzo
-1. `pipeline/make_sample.py`: creates `data/sample/` exactly as in section 4.1. Share the sample files with the team (Teams/Drive).
-2. `pipeline/cosmos_client.py`: one helper to get the database/containers (reads env vars).
-3. `pipeline/bronze.py`: read files from Blob `lakehouse/raw/`, write to `bronze` with metadata.
-4. `pipeline/silver.py`: types, oil fill, joins, `is_holiday`, validation. Valid rows → `silver`, bad rows → `quarantine`.
-5. `pipeline/gold.py`: daily totals per store (`total_sales`, `total_promotions`, `families_sold`) → `gold`.
-6. `pipeline/run_pipeline.py`: runs bronze → silver → gold and prints counts.
-7. After Shreedive's model exists: write test-period predictions into `forecasts` and metrics into `model_metrics`.
-
-### Diya
-1. `notebooks/eda.ipynb` using `data/sample/`:
-   - sales over time
-   - by day of week
-   - by store type
-   - by family
-   - promotions vs sales
-   - holidays vs sales
-   - oil vs sales
-   - zero-sales share
-2. Write 5 key findings at the end of the notebook and send them to Waleed for the README.
-3. Define the validation rules (required columns, no missing `sales`, no negative sales, valid dates, `store_nbr` exists in stores, no duplicate `date+store_nbr+family`) and give them to Lorenzo for Silver.
-4. `tests/fixtures/sample_train.csv`: about 2,000 rows taken from all three split periods (a few stores, all families), same columns as Silver.
-5. `tests/test_data.py`: required columns, no missing target, valid time order, no duplicate keys, broken data makes a test fail.
-
-### Shreedive
-1. `ml/features.py`: `build_features(df)` exactly as in section 5.2.
-2. `ml/split.py`: split by the fixed dates in section 4.2 + the order assertion.
-3. `ml/train.py`: baseline vs model, metrics on validation and test, gate, save `model.joblib`, `metrics.json`, `lookups.json`. Must also run on `tests/fixtures/sample_train.csv` (for CI) via a `--data` argument.
-4. `tests/test_model.py`: split order correct, metrics file complete, model beats baseline, artifact loads and predicts.
-5. Share the final metrics with the team.
-
----
-
-## 8. Order of work (who waits for whom)
-
-```
-Day 0  Waleed: skeleton + this file pushed  ──► everyone starts
-Then in parallel:
-  Lorenzo   → sample → bronze → silver → gold
-  Diya      → EDA + validation rules + fixture + data tests
-  Shreedive → features → split → train (reads data/sample/ directly, no need to wait for Cosmos)
-  Waleed    → auth + RBAC + API with a dummy model → API tests
-Integration:
-  Shreedive's model.joblib → Waleed's /predict + Docker + CI
-  Lorenzo writes forecasts + model_metrics to Cosmos
-Final: all PRs green → demo
 ```
 
 ---
@@ -308,14 +235,13 @@ Final: all PRs green → demo
 ## 9. Git rules
 
 1. **Never push directly to `main`.** Always use a branch + Pull Request.
-2. Branch names: `feature/<name>-<task>`, e.g. `feature/lorenzo-silver`, `feature/diya-eda`.
+2. Branch names: `feature/<task>`, e.g. `feature/silver-validation`, `feature/ci-tests`.
 3. Run `git pull origin main` before starting work every day.
 4. Small commits with clear messages: `add silver validation`, `fix 422 test`.
 5. Every PR needs **1 review** from a teammate and a **green CI check** before merge.
 6. PR description must include: what changed, why, how you tested it (paste output), and what the AI wrote vs what you changed.
 7. **Never commit:** `data/`, `.venv/`, `.env`, `__pycache__/`, big files (> 50 MB).
-8. Do not edit other people's folders without asking.
-9. Do not change a contract in section 5 alone. Ask Waleed, then update this file in a PR.
+8. Do not change a contract in section 5 alone. Agree it with the team, then update this file in a PR.
 
 ---
 

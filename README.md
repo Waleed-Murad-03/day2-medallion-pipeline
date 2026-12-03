@@ -13,7 +13,7 @@ We built a complete pipeline: a raw CSV goes into **Azure Blob Storage**, then t
 
 Everything runs **locally and for free** with Microsoft's official Azure emulators (**Azurite** for Blob Storage, the **Cosmos DB Emulator**) in Docker. The same code works against real Azure by changing only the environment variables.
 
-**Team:** Waleed Murad (lead, integration, API + RBAC) · Lorenzo Trombetta (data pipeline) · Diya Madhusudan (EDA) · Sreedevi (machine learning)
+**Team:** Waleed Murad · Lorenzo Trombetta · Diya Madhusudan · Sreedevi
 
 ---
 

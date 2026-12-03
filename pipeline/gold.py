@@ -1,7 +1,7 @@
 """Gold: daily totals per store built from Silver, plus the model's results.
 
 Every gold item has a record_type:
-  daily_store_totals    one per date and store (PROJECT_CONTEXT.md section 7)
+  daily_store_totals    one per date and store (PROJECT_CONTEXT.md section 5.3)
   model_family_metrics  one per model run, split (validation/test) and family
   model_summary         one per model run: overall scores, baselines, best settings
   validation_prediction one per validation row: actual vs predicted sales

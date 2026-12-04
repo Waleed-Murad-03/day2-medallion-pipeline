@@ -10,6 +10,13 @@ Log in with POST /token to get a JWT that carries your role, then send it as
     POST /predict              x                                  x
     POST /upload               x          x
 
+POST /upload is the only thing that starts the pipeline: once all four source files
+(pipeline.bronze.SOURCE_FILES) are in lakehouse/raw/, each upload of one of them starts
+python -m pipeline.run_pipeline in a child process, and /predict serves the model that
+run trains as soon as it succeeds. One run at a time: uploads during a run get 409.
+Idempotent: each file's SHA-256 is saved with it, and a run is skipped when the four
+files are the same as the last successful run's (pipeline/status.py read_built_from).
+
 401 = missing, wrong or expired token. 403 = valid token, role not allowed.
 GET /health and GET /metrics (Prometheus, see app/monitoring.py) need no token.
 Run from the repo root: fastapi dev app/main.py
@@ -20,6 +27,9 @@ import hashlib
 import hmac
 import json
 import os
+import subprocess
+import sys
+import threading
 import time
 from datetime import date
 from pathlib import Path
@@ -36,7 +46,9 @@ from pydantic import BaseModel, Field
 
 from app.monitoring import record_request
 from ml.features import build_features
+from pipeline.bronze import CONNECTION_STRING, LAKEHOUSE_CONTAINER, RAW_PREFIX, SOURCE_FILES
 from pipeline.cosmos_client import get_container, get_database
+from pipeline.status import read_built_from, save_built_from
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -45,16 +57,6 @@ JWT_SECRET = os.getenv("JWT_SECRET", "day-2-demo-secret").encode()
 TOKEN_LIFETIME_SECONDS = 3600
 MODEL_PATH = Path(os.getenv("MODEL_PATH", ROOT / "ml" / "artifacts" / "model.joblib"))
 STORES_PATH = Path(os.getenv("STORES_PATH", ROOT / "data" / "sample" / "stores.csv"))
-
-# --- Blob Storage settings (same connection as azurite_crud.py) ---
-CONNECTION_STRING = os.getenv(
-    "AZURE_STORAGE_CONNECTION_STRING",
-    "DefaultEndpointsProtocol=http;"
-    "AccountName=devstoreaccount1;"
-    "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;"
-    "BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;",
-)
-LAKEHOUSE_CONTAINER = "lakehouse"
 
 # --- RBAC: demo users (PROJECT_CONTEXT.md 5.4) and the roles each endpoint allows ---
 USERS = {
@@ -195,6 +197,53 @@ def require_roles(allowed):
     return check
 
 
+# --- Pipeline runs started by /upload ---
+
+pipeline_lock = threading.Lock()  # held while a pipeline run is going
+
+
+def raw_fingerprint(container):
+    """Return {source file: SHA-256} of lakehouse/raw/, None for a missing file."""
+    blobs = container.list_blobs(name_starts_with=RAW_PREFIX, include=["metadata"])
+    in_raw = {blob.name: blob for blob in blobs}
+    fingerprint = {}
+    for name in SOURCE_FILES:
+        blob = in_raw.get(RAW_PREFIX + name)
+        if blob is None:
+            fingerprint[name] = None
+        elif (blob.metadata or {}).get("sha256"):
+            fingerprint[name] = blob.metadata["sha256"]
+        else:  # saved without a hash (before this check existed, or by another tool)
+            data = container.download_blob(blob.name).readall()
+            fingerprint[name] = hashlib.sha256(data).hexdigest()
+    return fingerprint
+
+
+def run_pipeline_then_reload_model(fingerprint):
+    """Run the pipeline in a child process; on success, serve its model and record its files."""
+    global MODEL
+    try:
+        # The layers are being rewritten: until this run succeeds they match no set of files
+        save_built_from(get_database(), None)
+        # Its output goes to the API's log (docker compose logs -f api)
+        result = subprocess.run([sys.executable, "-m", "pipeline.run_pipeline"], cwd=ROOT)
+        if result.returncode == 0:
+            MODEL = joblib.load(MODEL_PATH)
+            save_built_from(get_database(), fingerprint)
+    finally:
+        pipeline_lock.release()
+
+
+def start_pipeline(fingerprint):
+    """Start a pipeline run in the background; return False if one is already going."""
+    if not pipeline_lock.acquire(blocking=False):
+        return False
+    threading.Thread(
+        target=run_pipeline_then_reload_model, args=(fingerprint,), daemon=True
+    ).start()
+    return True
+
+
 def read_layer(name, store_nbr):
     """Return every item of a Cosmos layer in one partition (store_nbr)."""
     container = get_container(get_database(), name)
@@ -284,9 +333,14 @@ def predict(request: PredictRequest, user=Depends(require_roles(PREDICT_ROLES)))
 
 @app.post("/upload")
 def upload(file: UploadFile = File(...), user=Depends(require_roles(UPLOAD_ROLES))):
-    # 1. Only accept CSV files
+    """Save a CSV to lakehouse/raw/; start the pipeline when all its source files are there."""
+    # 1. Only accept CSV files, and do not swap files under a running pipeline
     if not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Please upload a .csv file")
+    if pipeline_lock.locked():
+        raise HTTPException(
+            status_code=409, detail="The pipeline is running: upload again when it has finished"
+        )
 
     # 2. Connect to Blob Storage (Azurite, door 10000)
     blob_service = BlobServiceClient.from_connection_string(CONNECTION_STRING)
@@ -298,9 +352,25 @@ def upload(file: UploadFile = File(...), user=Depends(require_roles(UPLOAD_ROLES
     except ResourceExistsError:
         pass
 
-    # 4. Save the file inside lakehouse/raw/
-    blob_name = f"raw/{file.filename}"
+    # 4. Save the file inside lakehouse/raw/, with the SHA-256 of its content
+    data = file.file.read()
+    blob_name = f"{RAW_PREFIX}{file.filename}"
     blob = container.get_blob_client(blob_name)
-    blob.upload_blob(file.file, overwrite=True)
+    blob.upload_blob(data, overwrite=True, metadata={"sha256": hashlib.sha256(data).hexdigest()})
 
-    return {"message": "File uploaded to Blob Storage", "blob": blob_name}
+    # 5. Start the pipeline once every file it reads is in lakehouse/raw/,
+    #    unless the layers were already built from exactly these files
+    fingerprint = raw_fingerprint(container)
+    missing = [name for name, sha256 in fingerprint.items() if sha256 is None]
+    if file.filename not in SOURCE_FILES:
+        pipeline = f"not started: it only reads {', '.join(SOURCE_FILES)}"
+    elif missing:
+        pipeline = f"not started: still missing {', '.join(missing)}"
+    elif fingerprint == read_built_from(get_database()):
+        pipeline = "not started: same files as the last successful run"
+    elif start_pipeline(fingerprint):
+        pipeline = "started"
+    else:
+        pipeline = "not started: a run is already going"
+
+    return {"message": "File uploaded to Blob Storage", "blob": blob_name, "pipeline": pipeline}

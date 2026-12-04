@@ -170,20 +170,19 @@ Log in with `POST /token` to get a JWT that carries your **role**, then send it 
 # 1. Put the Kaggle CSVs in data\raw\ and make the 300k sample (data\sample\), once
 python pipeline/make_sample.py
 
-# 2. Build and run the whole MLOps stack
+# 2. Build and start the stack (this does NOT run the pipeline)
 docker compose up -d --build
-docker compose logs -f pipeline     # seed -> bronze -> silver -> train -> gold (10-30 min)
 ```
+
+3. Open **http://127.0.0.1:8000/docs** → log in as `engineer` → **Authorize** → `POST /upload` these 4 files from `data\sample\`: `train_300k.csv`, `stores.csv`, `transactions.csv`, `holidays_events.csv`. The upload that completes the set **starts the pipeline** (its answer says `"pipeline": "started"`); follow it with `docker compose logs -f api` (bronze → silver → train → gold → drift, 10–30 min). When it succeeds, `/predict` serves the new model.
 
 | Service | What it does |
 |---|---|
 | `azurite-blob`, `cosmos-emulator` | Blob lakehouse + Cosmos medallion layers |
-| `pipeline` | One-off job: uploads `data/sample` to `lakehouse/raw/`, runs `pipeline.run_pipeline`, writes the model to the `model_artifacts` volume |
-| `api` | Starts **only after the pipeline succeeds** and serves the freshly trained model on **http://127.0.0.1:8000/docs** |
+| `api` | **http://127.0.0.1:8000/docs**. Serves the model in the `model_artifacts` volume (the committed one until the first run). `POST /upload` is the only pipeline trigger: once the 4 files are in `lakehouse/raw/`, each upload of one of them runs the pipeline inside this container. Uploads during a run get **409** |
 | `prometheus`, `grafana` | Live developer dashboard: see [📈 Monitoring](#-monitoring-prometheus--grafana) |
 
-- Retrain: `docker compose run --rm pipeline`, then `docker compose restart api` to serve the new model.
-- Serve the last model without retraining: `docker compose up -d --no-deps api`.
+- Retrain: upload a changed version of any of the 4 files (for example a newer `train_300k.csv`). Re-uploading the same content does nothing (`"pipeline": "not started: same files as the last successful run"`): `/upload` saves each file's SHA-256 with it and compares the 4 with the last successful run's. After a failed run the same files start a new run.
 
 ### 🐍 Option B: run locally with Python
 
@@ -205,13 +204,7 @@ python pipeline/make_sample.py
 fastapi dev app/main.py
 ```
 
-5. Open **http://127.0.0.1:8000/docs** → log in as `engineer` → **Authorize** → `POST /upload` these 4 files from `data\sample\`: `train_300k.csv`, `stores.csv`, `transactions.csv`, `holidays_events.csv`.
-
-```powershell
-# 6. In a second terminal: run the whole pipeline (Blob → Bronze → Silver → model → Gold)
-.\.venv\Scripts\Activate.ps1
-python -m pipeline.run_pipeline
-```
+5. Open **http://127.0.0.1:8000/docs** → log in as `engineer` → **Authorize** → `POST /upload` these 4 files from `data\sample\`: `train_300k.csv`, `stores.csv`, `transactions.csv`, `holidays_events.csv`. The last one starts the whole pipeline (Blob → Bronze → Silver → model → Gold → drift); it prints to the `fastapi dev` terminal.
 
 Training tries 108 settings, so this takes about 10–30 minutes. Expected end:
 
@@ -250,7 +243,7 @@ Grafana reads the password **only on its first start** (then it is kept in the `
 
 **Panels:** pipeline status and stage over time · items per layer · model accuracy, R², MAE/RMSE vs the seasonal-naive baseline, scores per family · API request rate, p95 latency, error responses, `/predict` outcomes · drift.
 
-Prometheus scrapes the API, and the API only starts after the first pipeline run, so panels show **No data** until then. On later runs (`docker compose run --rm pipeline`) the stage panel follows the run live.
+The pipeline, layer and model panels show **No data** until the first pipeline run (started by `POST /upload`); during a run the stage panel follows it live.
 
 ### Drift
 
@@ -263,23 +256,19 @@ At the end of every run, the pipeline saves a **drift snapshot** to the Cosmos `
 
 With only one run there is nothing to compare: the drift panels show **Not enough data yet**. The model is never retrained by this step; it uses the model that run trained.
 
-**Try it:** make a changed copy of the train file, upload it, re-run the pipeline:
+**Try it:** make a changed copy of the train file and upload it; the upload re-runs the pipeline:
 
 ```powershell
 # 1. 50% more sales and more promotions. Keep the file name and the rows: the time split checks the row counts.
 New-Item -ItemType Directory -Force data\drift
 python -c "import pandas as pd; d = pd.read_csv('data/sample/train_300k.csv'); d['sales'] *= 1.5; d['onpromotion'] = d['onpromotion'] * 2 + 3; d.to_csv('data/drift/train_300k.csv', index=False)"
 
-# 2. Upload it with POST /upload (replaces lakehouse/raw/train_300k.csv)
+# 2. Upload it with POST /upload: replaces lakehouse/raw/train_300k.csv and starts the pipeline
 $token = (Invoke-RestMethod -Method Post http://127.0.0.1:8000/token -ContentType application/json -Body '{"username":"engineer","password":"engineer123"}').access_token
 curl.exe -H "Authorization: Bearer $token" -F "file=@data/drift/train_300k.csv" http://127.0.0.1:8000/upload
-
-# 3. Re-run only the pipeline. Not plain `docker compose run --rm pipeline`: its first step
-#    re-uploads data/sample/ and would overwrite the file you just uploaded.
-docker compose run --rm pipeline python -m pipeline.run_pipeline
 ```
 
-While it runs, the stage panel moves through bronze → silver → training → gold → drift → complete. Then the drift row changes colour: `onpromotion` turns red (PSI ≈ 0.78), `sales` yellow (PSI ≈ 0.18: ×1.5 moves each value only about one decile bin, though its mean is +50%), the model red (its error grows with the sales), and `transactions` stays green. To go back to green, upload the original `data/sample/train_300k.csv` and run step 3 again.
+While it runs, the stage panel moves through bronze → silver → training → gold → drift → complete. Then the drift row changes colour: `onpromotion` turns red (PSI ≈ 0.78), `sales` yellow (PSI ≈ 0.18: ×1.5 moves each value only about one decile bin, though its mean is +50%), the model red (its error grows with the sales), and `transactions` stays green. To go back to green, upload the original `data/sample/train_300k.csv`.
 
 ---
 
@@ -288,7 +277,7 @@ While it runs, the stage panel moves through bronze → silver → training → 
 ```
 .
 ├── app/
-│   ├── main.py              # FastAPI: login, RBAC, /upload, /silver, /gold, /predict, /metrics
+│   ├── main.py              # FastAPI: login, RBAC, /upload (starts the pipeline), /silver, /gold, /predict, /metrics
 │   └── monitoring.py        # Prometheus metrics: API traffic + pipeline, model and drift state
 ├── pipeline/
 │   ├── make_sample.py       # Kaggle files → 300k sample in data/sample/
@@ -309,13 +298,11 @@ While it runs, the stage panel moves through bronze → silver → training → 
 ├── monitoring/              # prometheus.yml + Grafana data source and dashboard (provisioned)
 ├── notebooks/eda.ipynb      # Exploratory data analysis
 ├── scripts/                 # Blob and Cosmos smoke tests
-├── docker-compose.yml       # Emulators + pipeline job + API (full stack)
-├── Dockerfile               # One image for the pipeline and the API
-├── requirements.txt
+├── docker-compose.yml       # Emulators + API (runs the pipeline on upload) + monitoring
+├── Dockerfile               # One image for the API and the pipeline it runs
 ├── tests/                   # pytest suite + small fixture CSVs (see docs/TESTING.md)
 ├── docs/                    # Topic docs (testing and CI)
 ├── .github/workflows/ci.yml # CI: runs pytest on every pull request and push to main
-├── docker-compose.yml       # Azurite + Cosmos DB emulators
 ├── requirements.txt         # Pinned runtime packages
 ├── requirements-dev.txt     # + test tools (pytest, httpx)
 ├── pytest.ini
@@ -333,9 +320,8 @@ While it runs, the stage panel moves through bronze → silver → training → 
 
 - Forecast **all 33 product families** and a longer history (yearly seasonality, Christmas)
 - Add **sales lag features** (for example last month's sales) shifted far enough to avoid leakage
-- Add API endpoints that **trigger** the pipeline and training, and store real users and hashed passwords instead of demo users
-- Add **automated tests + GitHub Actions CI**
-- Add a **Dockerfile** for the API and build it in CI
+- Store real users and hashed passwords instead of demo users
+- **Build the Docker image in CI**
 - Deploy to **real Azure** by switching the environment variables
 
 ## ⚠️ Known limitations

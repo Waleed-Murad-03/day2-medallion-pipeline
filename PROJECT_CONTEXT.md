@@ -147,7 +147,7 @@ Database: **`favorita`**
 | `gold` | `/store_nbr` | `"{date}_{store_nbr}"` |
 | `forecasts` | `/store_nbr` | `"{date}_{store_nbr}_{family_id}"` |
 | `model_metrics` | `/model_version` | `"{model_version}"` |
-| `monitoring` | `/record_type` | `"pipeline_status"` (one item) · `"drift_{batch_id}"` (one per run) |
+| `monitoring` | `/record_type` | `"pipeline_status"` (one item) · `"pipeline_sources"` (one item: SHA-256 of the source files of the last successful run, `null` during a run) · `"drift_{batch_id}"` (one per run) |
 
 - `family_id` = family with `/` and spaces replaced by `-` (e.g. `BREAD/BAKERY` → `BREAD-BAKERY`). **Cosmos ids cannot contain `/`.**
 - Every Bronze item also has: `batch_id`, `ingested_at` (ISO time), `source_file`.
@@ -174,7 +174,7 @@ Database: **`favorita`**
 | GET | `/health` | public | `{"status": "ok"}` |
 | GET | `/metrics` | public | Prometheus text format (see `app/monitoring.py`) |
 | POST | `/token` | public | `{"access_token": "...", "token_type": "bearer"}`, the JWT contains `sub` and `role` |
-| POST | `/upload` | admin, data_engineer | uploads one CSV to `lakehouse/raw/` |
+| POST | `/upload` | admin, data_engineer | uploads one CSV to `lakehouse/raw/`; starts the pipeline once all 4 source files are there, unless they are the same as the last successful run's |
 | GET | `/gold/{store_nbr}` | admin, analyst | gold items for a store |
 | POST | `/predict` | admin, viewer | `{"prediction": number}` |
 

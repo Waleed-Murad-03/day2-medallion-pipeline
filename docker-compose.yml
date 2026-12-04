@@ -1,14 +1,13 @@
 # Full local MLOps stack:
 #   azurite-blob + cosmos-emulator   storage (Blob lakehouse, Cosmos medallion layers)
-#   pipeline   one-off job: seed raw CSVs -> bronze -> silver -> train model -> gold
-#   api        serves the model the pipeline just trained (starts after it succeeds)
+#   api        FastAPI on http://127.0.0.1:8000/docs. POST /upload is the only pipeline trigger:
+#              once the 4 source CSVs are in lakehouse/raw/, an upload runs
+#              bronze -> silver -> train model -> gold -> drift (10-30 min), then serves the new model
 #   prometheus scrapes the api's /metrics every 10 s     http://127.0.0.1:9090
 #   grafana    developer dashboard on Prometheus         http://127.0.0.1:3000
 #
-#   docker compose up -d --build              run everything (training takes 10-30 min)
-#   docker compose logs -f pipeline           follow the pipeline
-#   docker compose run --rm pipeline          retrain later; then: docker compose restart api
-#   docker compose up -d --no-deps api        serve the last trained model without retraining
+#   docker compose up -d --build              start everything (no pipeline run)
+#   docker compose logs -f api                follow a pipeline run started by /upload
 
 x-app-env: &app-env
   AZURE_STORAGE_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite-blob:10000/devstoreaccount1;"
@@ -35,22 +34,8 @@ services:
       - "8081:8081"
       - "1234:1234"
 
-  pipeline:
-    build: .
-    image: medallion-app:latest
-    container_name: medallion-pipeline
-    command: ["sh", "-c", "python -m pipeline.seed_raw && python -m pipeline.run_pipeline"]
-    environment:
-      <<: *app-env
-    volumes:
-      - ./data/sample:/app/data/sample:ro   # create it first: python pipeline/make_sample.py
-      - model_artifacts:/app/ml/artifacts   # the trained model, shared with the api
-    depends_on:
-      - azurite-blob
-      - cosmos-emulator
-    restart: "no"
-
   api:
+    build: .
     image: medallion-app:latest
     container_name: medallion-api
     environment:
@@ -60,14 +45,12 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - ./data/sample:/app/data/sample:ro
-      - model_artifacts:/app/ml/artifacts:ro
+      # The pipeline runs inside this container and saves the model it trains here.
+      # A new volume starts with the model committed in ml/artifacts/.
+      - model_artifacts:/app/ml/artifacts
     depends_on:
-      pipeline:
-        condition: service_completed_successfully
-      azurite-blob:
-        condition: service_started
-      cosmos-emulator:
-        condition: service_started
+      - azurite-blob
+      - cosmos-emulator
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 15s
